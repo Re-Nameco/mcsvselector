@@ -1,0 +1,8 @@
+# compose 自動生成時の上書き設定（任意）
+# このファイルが無くても既定値で生成されます。
+type: PAPER          # CUSTOM / VANILLA / PAPER / FABRIC / FORGE など（itzg/minecraft-server の TYPE）
+version: LATEST      # 例: "1.21.4"
+memory: 4G
+port: 25565          # 既に使われている場合は自動で別ポートにずれます
+data_dir: data       # "." にするとフォルダ直下の既存ファイルを利用
+display_name: "Aサーバー"

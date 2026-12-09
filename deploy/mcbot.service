@@ -1,0 +1,21 @@
+[Unit]
+Description=Minecraft Discord Bot (mcsvselector)
+After=network-online.target docker.service
+Wants=network-online.target docker.service
+
+[Service]
+Type=simple
+User=mcbot
+Group=mcbot
+WorkingDirectory=/opt/mcsvselector
+EnvironmentFile=/opt/mcsvselector/.env
+Environment=TZ=Asia/Tokyo
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/mcsvselector/.venv/bin/python -m bot.main
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target

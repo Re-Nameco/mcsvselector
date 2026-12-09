@@ -1,0 +1,19 @@
+# 手動管理している既存 compose の例（Bot はこのファイルを書き換えません）
+services:
+  minecraft:
+    image: itzg/minecraft-server:latest
+    container_name: mcbot-bserver
+    stdin_open: true
+    tty: true
+    restart: "no"
+    stop_grace_period: 60s
+    environment:
+      EULA: "TRUE"
+      TYPE: "VANILLA"
+      VERSION: "LATEST"
+      MEMORY: "4G"
+      TZ: "Asia/Tokyo"
+    ports:
+      - "25566:25565"
+    volumes:
+      - ./data:/data

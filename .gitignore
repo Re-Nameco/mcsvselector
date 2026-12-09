@@ -1,0 +1,22 @@
+# シークレット
+.env
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+# 実行時データ（本番のサーバーフォルダ・ログはリポジトリに含めない）
+Servers/
+logs/
+
+# エディタ
+.vscode/
+.idea/
+
+# ログ・一時ファイル
+*.log
+pip-install.log
