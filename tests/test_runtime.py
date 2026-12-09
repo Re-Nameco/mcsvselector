@@ -35,6 +35,19 @@ RUNNING_PS_WITH_PORTS = json.dumps(
 )
 
 
+RUNNING_PS_TARGET_20099 = json.dumps(
+    [
+        {
+            "State": "running",
+            "Status": "Up 1 minute",
+            "Publishers": [
+                {"URL": "0.0.0.0", "TargetPort": 20099, "PublishedPort": 20099, "Protocol": "tcp"}
+            ],
+        }
+    ]
+)
+
+
 def no_host_ports(_port_range: tuple[int, int]) -> set[int]:
     """ホストのポート走査を行わない（テストを実行環境に依存させない）。"""
     return set()
@@ -330,6 +343,29 @@ def test_start_waits_on_actual_running_port(tmp_path: Path) -> None:
     assert outcome.already_running is False
     assert outcome.port == 20099
     assert probe.calls[-1][1] == 20099
+
+
+def test_start_warns_when_container_target_differs_from_properties(tmp_path: Path) -> None:
+    root = tmp_path / "servers"
+    root.mkdir()
+    (root / "Aserver").mkdir()
+    runner = FakeRunner(ps_outputs=["[]", RUNNING_PS_TARGET_20099])
+    probe = FakeProbe([PingResult(online=True)])
+    manager = ServerManager(
+        make_settings(root), runner=runner, probe=probe, port_probe=no_host_ports
+    )
+    progress: list[str] = []
+
+    async def on_progress(message: str) -> None:
+        progress.append(message)
+
+    outcome = asyncio.run(manager.start("Aserver", progress=on_progress))
+
+    assert outcome.port == 20099
+    warnings = [message for message in progress if message.startswith("⚠️")]
+    assert len(warnings) == 1
+    assert "20099" in warnings[0]
+    assert "server-port=25565" in warnings[0]
 
 
 def test_status_all_returns_each_server(tmp_path: Path) -> None:

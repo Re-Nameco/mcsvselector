@@ -459,7 +459,7 @@ sudo -u mcbot grep -E '^server-(ip|port)=' server.properties data/server.propert
 - `server-ip` が `127.0.0.1` などになっている → 空にする（コンテナ外から届きません）
 - `Done (` がまだ出ていない → 起動中。数分待ってから `/mcserver status` を再実行
 - Bot はオフライン時、`server-ip` の設定や `TargetPort` と `server-port` の不一致を検出すると
-  status のエラー文にヒントを添えます
+  status のエラー文にヒントを添えます（`/mcserver start` の応答待ち中にも同じ内容を警告表示します）
 
 ### compose が自動生成されない
 

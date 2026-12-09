@@ -238,8 +238,9 @@ class ServerManager:
             await progress(f"compose を自動生成しました（ポート {preparation.port}）")
 
         client = self.client(preparation.server)
-        if await client.is_running():
-            port = await self._actual_port(client, fallback=preparation.port)
+        containers = await self._containers(client)
+        if any(is_running_container(container) for container in containers):
+            port = self._pick_port(containers, fallback=preparation.port)
             ping = await self.probe.ping(
                 self.settings.mc_status_host, port, self.settings.status_timeout_seconds
             )
@@ -257,8 +258,12 @@ class ServerManager:
 
         # `.env` と実際の公開ポートが食い違う場合（手動で環境変数を上書きして起動した等）に備え、
         # 稼働中コンテナの実ポートを優先して待つ
-        port = await self._actual_port(client, fallback=preparation.port)
+        containers = await self._containers(client)
+        port = self._pick_port(containers, fallback=preparation.port)
         if progress is not None:
+            hints = self._port_hints(containers, preparation.server)
+            if hints:
+                await progress("⚠️ " + " / ".join(hints))
             await progress(f"サーバーの応答を待っています（ポート {port}）…")
         ping = await wait_until_online(
             self.probe,
@@ -276,12 +281,17 @@ class ServerManager:
             already_running=False,
         )
 
-    async def _actual_port(self, client: ComposeClient, *, fallback: int) -> int:
-        """稼働中コンテナの実際の公開ポート（取得できなければ fallback）。"""
+    async def _containers(self, client: ComposeClient) -> list[dict]:
+        """`docker compose ps` の結果（取得できなければ空）。"""
         try:
-            ports = await client.running_ports()
+            return await client.containers()
         except ComposeError:
-            return fallback
+            return []
+
+    @staticmethod
+    def _pick_port(containers: list[dict], *, fallback: int) -> int:
+        """稼働中コンテナの実公開ポート（無ければ fallback）。"""
+        ports = parse_container_published_ports(containers)
         return min(ports) if ports else fallback
 
     async def stop(self, name: str) -> StopOutcome:
@@ -347,10 +357,8 @@ class ServerManager:
         )
 
     @staticmethod
-    def _annotate_offline_ping(
-        ping: PingResult, containers: list[dict], server: DetectedServer
-    ) -> PingResult:
-        """応答なしのとき、設定の食い違いらしき原因をエラー文に添える。"""
+    def _port_hints(containers: list[dict], server: DetectedServer) -> list[str]:
+        """公開先ポートと server.properties の食い違いに関するヒント。"""
         properties = read_server_properties(server.path)
         hints: list[str] = []
         server_ip = properties.get("server-ip")
@@ -373,7 +381,14 @@ class ServerManager:
                 f"コンテナ側の公開先 {ports_text} と server.properties の "
                 f"server-port={internal_port} が一致していません"
             )
+        return hints
 
+    @classmethod
+    def _annotate_offline_ping(
+        cls, ping: PingResult, containers: list[dict], server: DetectedServer
+    ) -> PingResult:
+        """応答なしのとき、設定の食い違いらしき原因をエラー文に添える。"""
+        hints = cls._port_hints(containers, server)
         if not hints:
             return ping
         detail = ping.error or "応答を確認できませんでした"
