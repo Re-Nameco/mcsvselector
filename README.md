@@ -65,6 +65,11 @@ sudo -u mcbot -H bash -lc '
 '
 ```
 
+> clone 先は **`/opt/mcsvselector` 固定**です。`deploy/mcbot.service` が `WorkingDirectory` /
+> `EnvironmentFile` / `ExecStart` をこのパスで参照します。別の場所に置く場合は
+> `sudo systemctl edit --full mcbot` で3箇所とも書き換えてください。
+> `.venv` は移動すると `pip` の shebang（絶対パス）が壊れるため、移動後は作り直します。
+
 ### 3. `.env` の作成
 
 ```bash
@@ -81,15 +86,26 @@ DISCORD_GUILD_ID=123456789012345678   # 開発中は設定推奨（即時反映�
 SERVERS_DIR=/srv/minecraft/servers
 ```
 
+> `.env` は **`EnvironmentFile` と同じ `/opt/mcsvselector/.env`** に置く必要があります。
+> systemd はシェルの環境変数や `/etc/environment` を継承しません。ファイルが無いと
+> `Failed to load environment files: No such file or directory` で起動に失敗します。
+> 作成後に `sudo bash /opt/mcsvselector/deploy/preflight.sh` で確認できます（CRLF 混入も検出します）。
+
 ### 4. systemd で常駐
 
 ```bash
 sudo cp /opt/mcsvselector/deploy/mcbot.service /etc/systemd/system/mcbot.service
 sudo systemctl daemon-reload
+sudo bash /opt/mcsvselector/deploy/preflight.sh   # 起動前チェック（NG 0 件にしてから次へ）
 sudo systemctl enable --now mcbot
 sudo systemctl status mcbot
 journalctl -u mcbot -f          # ログ
 ```
+
+`deploy/preflight.sh` はユニットの `User` / `Group` / `WorkingDirectory` / `EnvironmentFile` /
+`ExecStart` を読み取り、ユーザー・グループ・`.env`・venv の依存パッケージ・docker グループ・
+`SERVERS_DIR` の存在と書き込み権限を確認します（ファイルは変更しません）。NG が 1 件でもあれば
+終了コード 1 を返すので、`sudo systemctl enable --now` の前に実行してください。
 
 `deploy/mcbot.service` は `After=` / `Wants=docker.service`（`Requires=` は使いません）なので、
 Docker が未起動でも Bot は落ちず、操作時にエラーを返します。`SIGTERM` を受けると Discord 接続を閉じて終了します。
@@ -224,6 +240,7 @@ sudo -u mcbot -H bash -lc '
   git pull
   .venv/bin/pip install -r requirements.txt
 '
+sudo bash /opt/mcsvselector/deploy/preflight.sh
 sudo systemctl restart mcbot
 ```
 
@@ -270,6 +287,32 @@ py -m venv .venv
 | `tests/test_ui.py` | Cog 登録・メニューのページング・Embed 表示 |
 
 ## トラブルシューティング
+
+### `Job for mcbot.service failed because of unavailable resources...`
+
+`journalctl -xeu mcbot.service` に **`Failed to load environment files: No such file or directory`** が
+出る場合は、`EnvironmentFile` に指定した `.env` が無い（またはパスが違う）ことが原因です。
+systemd は「環境ファイル読み込み → WorkingDirectory への移動 → ExecStart」の順に準備するため、
+ここで失敗すると Python は一度も起動しません。
+
+```bash
+sudo systemctl stop mcbot                      # 再起動ループを止める
+ls -l /opt/mcsvselector/.env                   # 無ければ下で作成
+sudo -u mcbot cp /opt/mcsvselector/.env.example /opt/mcsvselector/.env
+sudo -u mcbot nano /opt/mcsvselector/.env      # DISCORD_TOKEN / SERVERS_DIR を記入
+sudo chmod 600 /opt/mcsvselector/.env
+sudo bash /opt/mcsvselector/deploy/preflight.sh
+sudo systemctl reset-failed mcbot              # 再起動回数の上限を解除
+sudo systemctl start mcbot
+```
+
+- clone 先が `/opt/mcsvselector` 以外の場合は `sudo systemctl edit --full mcbot` で
+  `WorkingDirectory` / `EnvironmentFile` / `ExecStart` を実パスへ変更（`daemon-reload` を忘れずに）
+- `Restart=always` のため失敗中は再起動を繰り返します（`restart counter` が増え続けます）。
+  作業前に `stop`、修正後に `reset-failed` を実行してください
+- 同じメッセージは `Group=mcbot` 不在（`216/GROUP`）や `WorkingDirectory` 不在（`200/CHDIR`）、
+  `.venv` 不在（`203/EXEC`）でも出ます。`journalctl` の `Failed at step ...` / `status=` を確認し、
+  `sudo bash /opt/mcsvselector/deploy/preflight.sh` で切り分けてください
 
 ### スラッシュコマンドが表示されない
 

@@ -4,6 +4,8 @@ After=network-online.target docker.service
 Wants=network-online.target docker.service
 
 [Service]
+# .env は必須（無いと "Failed to load environment files" で起動失敗）
+# 起動前チェック: sudo bash /opt/mcsvselector/deploy/preflight.sh
 Type=simple
 User=mcbot
 Group=mcbot
