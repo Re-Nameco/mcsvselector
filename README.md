@@ -382,6 +382,55 @@ sudo -u mcbot docker system df
 `sudo bash deploy/preflight.sh` は `SERVERS_DIR` と Docker データディレクトリの空き容量
 （2GB 未満で NG、5GB 未満で WARN）および Docker デーモンへの接続も検査します。
 
+### 同じ PC の 25565 サーバーと衝突する / `status` が別サーバーを表示する
+
+Bot は `SERVERS_DIR` 配下の compose しか見ないため、Bot 管理外の Minecraft サーバー（手動起動や
+別 compose）が 25565 を使っていると検知できませんでした。現在はポート割り当て時に `PORT_RANGE`
+内のポートを実際に bind して空きを確認し、使用中のポート（例: 25565）を避けます。
+
+ただし **既に生成済みの `.env` / compose は作り直されません**。25565 のまま生成されている場合は
+次の手順で再生成してください（ワールドの `data/` は残ります）。
+
+```bash
+# 1. どのプロセスが 25565 を使っているか確認
+sudo ss -ltnp | grep ':25565'
+
+# 2. 生成済みの compose と .env を削除（SERVERS_DIR 配下の該当フォルダ）
+cd /opt/mcsvselector/Servers/UndertaleArena
+sudo -u mcbot rm -f docker-compose.yml .env
+
+# 3. Discord で /mcserver init UndertaleArena → 空きポート（例: 25566）で再生成
+```
+
+- 再生成後は `/mcserver status UndertaleArena` の「ポート」が 25566 などになります
+- 既存サーバーを Bot 管理下に移す場合は、そのフォルダを `SERVERS_DIR` に置き、`.env` の
+  `MC_PORT` を実際の公開ポートに合わせてください
+- 未構築（compose も `.env` も無い）フォルダの `status` は、既定ポート 25565 を ping せず
+  「未設定 / 未構築」と表示します（同じ PC の別サーバーの誤表示防止）
+
+`status` は稼働中コンテナの**実際の公開ポート**（`docker compose ps` の `Publishers`）を優先します。
+`.env` の `MC_PORT` と実際の公開ポートが食い違う場合は ⚠️ を表示するので、`.env` を実ポートに
+合わせてください。手動で `MC_PORT=20099 docker compose up -d` した場合も、Bot は `.env` しか
+読めないため `.env` 側の更新が必要です。
+
+```bash
+# 実際に公開されているポートを確認（Bot と同じユーザーで）
+cd /opt/mcsvselector/Servers/UndertaleArena
+sudo -u mcbot docker compose ps --format json
+# .env を実ポートに合わせる（LF のまま）
+sudo -u mcbot sed -i 's/^MC_PORT=.*/MC_PORT=20099/' .env
+sudo -u mcbot docker compose up -d
+```
+
+`/mcserver start` でフォルダに何も生成されない場合は、まず書き込み権限（前節）と `SERVERS_DIR` の
+設定先を確認してください。
+
+```bash
+sudo -u mcbot ls -la /opt/mcsvselector/Servers/UndertaleArena
+sudo -u mcbot grep -E '^SERVERS_DIR=' /opt/mcsvselector/.env
+sudo journalctl -u mcbot -n 50 --no-pager
+```
+
 ### 起動したのに「まだ応答なし」
 
 - `START_WAIT_SECONDS` を延ばす（初回はイメージ取得＋ワールド生成で時間がかかります）

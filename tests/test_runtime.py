@@ -4,18 +4,40 @@ from __future__ import annotations
 
 import asyncio
 import json
+import socket
 from pathlib import Path
 
 import pytest
 
 from bot.config import Settings
 from bot.core.compose import ComposeError
-from bot.core.runtime import ServerBusyError, ServerManager, ServerNotFoundError
+from bot.core.runtime import (
+    ServerBusyError,
+    ServerManager,
+    ServerNotFoundError,
+    unavailable_host_ports,
+)
 from bot.core.scaffold import ENV_FILENAME, OVERRIDE_FILENAME
 from bot.core.status import PingResult
 from tests.fakes import FakeProbe, FakeRunner, make_detected
 
 RUNNING_PS = '[{"State": "running", "Status": "Up 1 minute"}]'
+RUNNING_PS_WITH_PORTS = json.dumps(
+    [
+        {
+            "State": "running",
+            "Status": "Up 1 minute",
+            "Publishers": [
+                {"URL": "0.0.0.0", "TargetPort": 25565, "PublishedPort": 20099, "Protocol": "tcp"}
+            ],
+        }
+    ]
+)
+
+
+def no_host_ports(_port_range: tuple[int, int]) -> set[int]:
+    """ホストのポート走査を行わない（テストを実行環境に依存させない）。"""
+    return set()
 
 
 class BrokenRunner:
@@ -42,7 +64,9 @@ def test_start_fresh_server_scaffolds_and_waits(tmp_path: Path) -> None:
     root.mkdir()
     runner = FakeRunner(ps_outputs=["[]"])
     probe = FakeProbe([PingResult(online=True, version="1.21.4", players_online=0, players_max=20)])
-    manager = ServerManager(make_settings(root), runner=runner, probe=probe)
+    manager = ServerManager(
+        make_settings(root), runner=runner, probe=probe, port_probe=no_host_ports
+    )
 
     progress: list[str] = []
 
@@ -204,6 +228,59 @@ def test_status_uses_compose_and_slp(tmp_path: Path) -> None:
     assert probe.calls[-1] == ("127.0.0.1", 25560, 0.5)
 
 
+def test_status_prefers_actual_running_port(tmp_path: Path) -> None:
+    root = tmp_path / "servers"
+    root.mkdir()
+    server = make_detected(root, "Aserver", compose=True)
+    (server.path / ENV_FILENAME).write_text("MC_PORT=25565\n", encoding="utf-8")
+    config = {"services": {"minecraft": {"ports": [{"published": "25565", "target": 25565}]}}}
+    runner = FakeRunner(ps_outputs=[RUNNING_PS_WITH_PORTS], config_output=json.dumps(config))
+    probe = FakeProbe([PingResult(online=True, players_online=4, players_max=20)])
+    manager = ServerManager(make_settings(root), runner=runner, probe=probe)
+
+    status = asyncio.run(manager.status("Aserver"))
+
+    # `.env` が古くても、稼働中コンテナの実ポートを表示・SLP する
+    assert status.port == 20099
+    assert status.declared_port == 25565
+    assert status.compose_running is True
+    assert probe.calls[-1] == ("127.0.0.1", 20099, 0.5)
+
+
+def test_start_already_running_uses_actual_port(tmp_path: Path) -> None:
+    root = tmp_path / "servers"
+    root.mkdir()
+    server = make_detected(root, "Aserver", compose=True)
+    (server.path / ENV_FILENAME).write_text("MC_PORT=25565\n", encoding="utf-8")
+    runner = FakeRunner(ps_outputs=[RUNNING_PS_WITH_PORTS])
+    probe = FakeProbe([PingResult(online=True)])
+    manager = ServerManager(make_settings(root), runner=runner, probe=probe)
+
+    outcome = asyncio.run(manager.start("Aserver"))
+
+    assert outcome.already_running is True
+    assert outcome.port == 20099
+    assert "up" not in runner.subcommands()
+    assert probe.calls[-1][1] == 20099
+
+
+def test_start_waits_on_actual_running_port(tmp_path: Path) -> None:
+    root = tmp_path / "servers"
+    root.mkdir()
+    (root / "Aserver").mkdir()
+    runner = FakeRunner(ps_outputs=["[]", RUNNING_PS_WITH_PORTS])
+    probe = FakeProbe([PingResult(online=True)])
+    manager = ServerManager(
+        make_settings(root), runner=runner, probe=probe, port_probe=no_host_ports
+    )
+
+    outcome = asyncio.run(manager.start("Aserver"))
+
+    assert outcome.already_running is False
+    assert outcome.port == 20099
+    assert probe.calls[-1][1] == 20099
+
+
 def test_status_all_returns_each_server(tmp_path: Path) -> None:
     root = tmp_path / "servers"
     root.mkdir()
@@ -226,7 +303,9 @@ def test_port_allocation_skips_other_servers(tmp_path: Path) -> None:
     (existing / ENV_FILENAME).write_text("MC_PORT=25565\n", encoding="utf-8")
     (root / "Bserver").mkdir()
 
-    manager = ServerManager(make_settings(root), runner=FakeRunner(config_output="{}"), probe=FakeProbe())
+    manager = ServerManager(
+        make_settings(root), runner=FakeRunner(config_output="{}"), probe=FakeProbe(), port_probe=no_host_ports
+    )
     preparation = asyncio.run(manager.prepare("Bserver"))
 
     assert preparation.port == 25566
@@ -240,7 +319,51 @@ def test_override_port_is_respected(tmp_path: Path) -> None:
     path.mkdir()
     (path / OVERRIDE_FILENAME).write_text("port: 25999\n", encoding="utf-8")
 
-    manager = ServerManager(make_settings(root), runner=FakeRunner(), probe=FakeProbe())
+    manager = ServerManager(
+        make_settings(root), runner=FakeRunner(), probe=FakeProbe(), port_probe=no_host_ports
+    )
     preparation = asyncio.run(manager.prepare("Aserver"))
 
     assert preparation.port == 25999
+
+
+def test_prepare_skips_ports_in_use_on_host(tmp_path: Path) -> None:
+    root = tmp_path / "servers"
+    root.mkdir()
+    (root / "Aserver").mkdir()
+
+    manager = ServerManager(
+        make_settings(root),
+        runner=FakeRunner(),
+        probe=FakeProbe(),
+        port_probe=lambda _port_range: {25565},
+    )
+    preparation = asyncio.run(manager.prepare("Aserver"))
+
+    assert preparation.port == 25566
+    assert preparation.scaffold.created is True
+
+
+def test_status_without_scaffold_does_not_ping_default_port(tmp_path: Path) -> None:
+    root = tmp_path / "servers"
+    root.mkdir()
+    (root / "Aserver").mkdir()
+    probe = FakeProbe([PingResult(online=True)])
+    manager = ServerManager(make_settings(root), runner=FakeRunner(), probe=probe)
+
+    status = asyncio.run(manager.status("Aserver"))
+
+    # 未構築のフォルダで既定ポート 25565 を ping すると、同じ PC の別サーバーを誤表示する
+    assert status.port is None
+    assert status.ping.online is False
+    assert probe.calls == []
+
+
+def test_unavailable_host_ports_detects_listening_socket() -> None:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("0.0.0.0", 0))
+        sock.listen(1)
+        port = sock.getsockname()[1]
+        assert port in unavailable_host_ports((port, port))
+
+    assert port not in unavailable_host_ports((port, port))

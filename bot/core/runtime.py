@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import socket
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from ..config import Settings
-from .compose import CommandRunner, ComposeClient, ComposeError
+from .compose import (
+    CommandRunner,
+    ComposeClient,
+    ComposeError,
+    is_running_container,
+    parse_container_published_ports,
+)
 from .discovery import SERVER_NAME_PATTERN, DetectedServer, discover_servers, find_server
 from .locks import LockRegistry
 from .scaffold import (
@@ -63,9 +70,30 @@ class ServerStatus:
     port: int | None
     compose_running: bool
     ping: PingResult
+    declared_port: int | None = None
 
 
 ProgressCallback = Callable[[str], Awaitable[None]]
+
+
+def port_is_free(port: int) -> bool:
+    """そのポートをホストで bind できるかを確認する。
+
+    Bot が管理していない Minecraft サーバーや他コンテナが同じ PC で動いていても検知できるよう、
+    実際に bind を試す（compose の走査だけでは Bot 管理外のポートは分からない）。
+    """
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        try:
+            sock.bind(("0.0.0.0", port))
+        except OSError:
+            return False
+    return True
+
+
+def unavailable_host_ports(port_range: tuple[int, int]) -> set[int]:
+    """PORT_RANGE のうち、ホスト上で既に使用中のポートを返す。"""
+    start, end = port_range
+    return {port for port in range(start, end + 1) if not port_is_free(port)}
 
 
 class ServerManager:
@@ -77,10 +105,12 @@ class ServerManager:
         *,
         runner: CommandRunner | None = None,
         probe: StatusProbe | None = None,
+        port_probe: Callable[[tuple[int, int]], set[int]] | None = None,
     ) -> None:
         self.settings = settings
         self.runner = runner
         self.probe: StatusProbe = probe or McStatusProbe()
+        self.port_probe = port_probe or unavailable_host_ports
         self.locks = LockRegistry()
 
     # ---- 検知 ----------------------------------------------------------
@@ -138,7 +168,10 @@ class ServerManager:
             if server.compose_file is None:
                 continue
             try:
-                ports |= await self.client(server).published_ports()
+                client = self.client(server)
+                ports |= await client.published_ports()
+                # シェル環境変数で上書きして起動された場合に備え、稼働中の実ポートも含める
+                ports |= await client.running_ports()
             except ComposeError:
                 continue
         return ports
@@ -166,6 +199,8 @@ class ServerManager:
         used_ports: set[int] = set()
         if server.compose_file is None:
             used_ports = await self.collect_used_ports(exclude=name)
+            # Bot 管理外（同じ PC で動いている別のサーバー等）が使っているポートも避ける
+            used_ports |= self.port_probe(self.settings.port_range)
         scaffold = ensure_compose(server, settings=self.settings, used_ports=used_ports)
         # 生成後は compose_file が変わるため再検知する
         server = self.get(name)
@@ -202,13 +237,14 @@ class ServerManager:
 
         client = self.client(preparation.server)
         if await client.is_running():
+            port = await self._actual_port(client, fallback=preparation.port)
             ping = await self.probe.ping(
-                self.settings.mc_status_host, preparation.port, self.settings.status_timeout_seconds
+                self.settings.mc_status_host, port, self.settings.status_timeout_seconds
             )
             return StartOutcome(
                 server=preparation.server,
                 scaffold=preparation.scaffold,
-                port=preparation.port,
+                port=port,
                 ping=ping,
                 already_running=True,
             )
@@ -217,12 +253,15 @@ class ServerManager:
             await progress("docker compose up を実行しています…")
         await client.up()
 
+        # `.env` と実際の公開ポートが食い違う場合（手動で環境変数を上書きして起動した等）に備え、
+        # 稼働中コンテナの実ポートを優先して待つ
+        port = await self._actual_port(client, fallback=preparation.port)
         if progress is not None:
-            await progress(f"サーバーの応答を待っています（ポート {preparation.port}）…")
+            await progress(f"サーバーの応答を待っています（ポート {port}）…")
         ping = await wait_until_online(
             self.probe,
             self.settings.mc_status_host,
-            preparation.port,
+            port,
             timeout=self.settings.start_wait_seconds,
             interval=self.settings.start_poll_interval_seconds,
             probe_timeout=self.settings.status_timeout_seconds,
@@ -230,10 +269,18 @@ class ServerManager:
         return StartOutcome(
             server=preparation.server,
             scaffold=preparation.scaffold,
-            port=preparation.port,
+            port=port,
             ping=ping,
             already_running=False,
         )
+
+    async def _actual_port(self, client: ComposeClient, *, fallback: int) -> int:
+        """稼働中コンテナの実際の公開ポート（取得できなければ fallback）。"""
+        try:
+            ports = await client.running_ports()
+        except ComposeError:
+            return fallback
+        return min(ports) if ports else fallback
 
     async def stop(self, name: str) -> StopOutcome:
         lock = self.locks.get(name)
@@ -251,17 +298,48 @@ class ServerManager:
 
     async def status(self, name: str) -> ServerStatus:
         server = self.get(name)
-        port: int | None = await self.resolve_port(server)
+        declared = resolve_declared_port(server)
         compose_running = False
+        running_ports: set[int] = set()
+        config_ports: set[int] = set()
         if server.compose_file is not None:
+            client = self.client(server)
             try:
-                compose_running = await self.client(server).is_running()
+                containers = await client.containers()
             except ComposeError:
-                compose_running = False
-        ping = await self.probe.ping(
-            self.settings.mc_status_host, port, self.settings.status_timeout_seconds
+                containers = []
+            compose_running = any(is_running_container(container) for container in containers)
+            running_ports = parse_container_published_ports(containers)
+            if not running_ports:
+                # 停止中でも compose 定義上の公開ポートは分かる（.env が古い場合の補完）
+                try:
+                    config_ports = await client.published_ports()
+                except ComposeError:
+                    config_ports = set()
+        if compose_running and running_ports:
+            # 実際に公開されているポートを最優先（`.env` と食い違っていても実態を表示する）
+            port: int | None = min(running_ports)
+        elif declared is not None:
+            port = declared
+        elif config_ports:
+            port = min(config_ports)
+        else:
+            port = None
+        if port is None:
+            # 未構築のフォルダで既定ポート（25565）を ping すると、同じ PC の別サーバーを
+            # 誤って「このサーバー」として表示してしまうため、SLP は行わない
+            ping = PingResult(online=False, error="compose と .env が未生成のため未構築です")
+        else:
+            ping = await self.probe.ping(
+                self.settings.mc_status_host, port, self.settings.status_timeout_seconds
+            )
+        return ServerStatus(
+            server=server,
+            port=port,
+            compose_running=compose_running,
+            ping=ping,
+            declared_port=declared,
         )
-        return ServerStatus(server=server, port=port, compose_running=compose_running, ping=ping)
 
     async def status_all(self) -> list[ServerStatus]:
         servers = [server for server in self.discover() if server.valid_name]

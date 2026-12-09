@@ -192,6 +192,30 @@ def parse_published_ports(config: dict) -> set[int]:
     return ports
 
 
+def parse_container_published_ports(containers: list[dict]) -> set[int]:
+    """`docker compose ps --format json` の `Publishers` から実際の公開ポートを集める。
+
+    `docker compose config` は `.env` を元に解決するため、シェルの環境変数で上書きして
+    起動されたコンテナの実際のポートとは食い違うことがある。稼働中の実ポートはこちらで取る。
+    """
+    ports: set[int] = set()
+    for container in containers:
+        publishers = container.get("Publishers")
+        if not isinstance(publishers, list):
+            continue
+        for entry in publishers:
+            if not isinstance(entry, dict):
+                continue
+            published = entry.get("PublishedPort")
+            try:
+                port = int(published)
+            except (TypeError, ValueError):
+                continue
+            if port > 0:
+                ports.add(port)
+    return ports
+
+
 async def compose_version(docker_bin: str = "docker", runner: CommandRunner | None = None) -> tuple[bool, str]:
     """docker compose が使えるかを確認する（起動時に警告するだけ）。"""
     runner = runner or SubprocessRunner()
@@ -260,6 +284,10 @@ class ComposeClient:
 
     async def is_running(self) -> bool:
         return any(is_running_container(container) for container in await self.containers())
+
+    async def running_ports(self) -> set[int]:
+        """稼働中コンテナの実際の公開ポート（`docker compose ps` の Publishers）。"""
+        return parse_container_published_ports(await self.containers())
 
     async def published_ports(self) -> set[int]:
         result = await self._run("config", "--format", "json", timeout=DEFAULT_QUERY_TIMEOUT)

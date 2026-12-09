@@ -14,6 +14,7 @@ from bot.core.compose import (
     ComposeError,
     compose_version,
     is_running_container,
+    parse_container_published_ports,
     parse_ps_output,
     parse_published_ports,
     summarize_compose_output,
@@ -170,6 +171,25 @@ def test_published_ports(tmp_path: Path) -> None:
     server = make_detected(tmp_path, "Aserver", compose=True)
     client = ComposeClient(server, runner=FakeRunner(config_output=json.dumps(config)))
     assert asyncio.run(client.published_ports()) == {25570, 25571}
+
+
+def test_running_ports_from_ps_publishers(tmp_path: Path) -> None:
+    containers = [
+        {
+            "State": "running",
+            "Publishers": [
+                {"URL": "0.0.0.0", "TargetPort": 25565, "PublishedPort": 20099, "Protocol": "tcp"},
+                {"URL": "0.0.0.0", "TargetPort": 25575, "PublishedPort": 0, "Protocol": "tcp"},
+            ],
+        },
+        {"State": "exited"},
+    ]
+    server = make_detected(tmp_path, "Aserver", compose=True)
+    client = ComposeClient(server, runner=FakeRunner(ps_outputs=[json.dumps(containers)]))
+
+    assert asyncio.run(client.running_ports()) == {20099}
+    assert parse_container_published_ports(containers) == {20099}
+    assert parse_container_published_ports([]) == set()
 
 
 def test_parse_ps_and_ports_helpers() -> None:

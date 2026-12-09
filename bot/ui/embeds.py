@@ -93,15 +93,32 @@ def build_status_embed(status: ServerStatus) -> discord.Embed:
     ping = status.ping
     color = discord.Color.green() if ping.online else discord.Color.dark_grey()
     embed = discord.Embed(title=f"状態: {status.server.name}", color=color)
-    embed.add_field(name="ポート", value=str(status.port) if status.port else "不明", inline=True)
+    if status.port is None:
+        port_text = "未設定"
+        slp_text = "未構築"
+    else:
+        port_text = str(status.port)
+        slp_text = "オンライン" if ping.online else "オフライン"
+    embed.add_field(name="ポート", value=port_text, inline=True)
     embed.add_field(
         name="コンテナ",
         value="起動中" if status.compose_running else "停止中",
         inline=True,
     )
-    embed.add_field(name="SLP", value="オンライン" if ping.online else "オフライン", inline=True)
+    embed.add_field(name="SLP", value=slp_text, inline=True)
+    if status.declared_port and status.port and status.declared_port != status.port:
+        embed.add_field(
+            name="⚠️ ポート不一致",
+            value=(
+                f"`.env` の `MC_PORT={status.declared_port}` と実際の公開ポート "
+                f"{status.port} が一致しません。`.env` を直して再起動してください。"
+            ),
+            inline=False,
+        )
     for name, value, inline in _ping_fields(ping):
         embed.add_field(name=name, value=value, inline=inline)
+    # どのフォルダを読んでいるか分かると SERVERS_DIR の設定ミスに気付ける
+    embed.set_footer(text=f"フォルダ: {status.server.path}")
     return embed
 
 
@@ -115,8 +132,14 @@ def build_status_all_embed(statuses: list[ServerStatus]) -> discord.Embed:
         ping = status.ping
         icon = "🟢" if ping.online else ("🟡" if status.compose_running else "⚫")
         players = _players_text(ping) if ping.online else "-"
+        mismatch = (
+            f" ⚠️(.env は {status.declared_port})"
+            if status.declared_port and status.port and status.declared_port != status.port
+            else ""
+        )
         lines.append(
-            f"{icon} **{status.server.name}** — port {status.port or '?'} / プレイヤー {players}"
+            f"{icon} **{status.server.name}** — port {status.port or '?'}{mismatch}"
+            f" / プレイヤー {players}"
             f" / コンテナ {'起動中' if status.compose_running else '停止中'}"
         )
     for index, chunk in enumerate(_chunks(lines), start=1):
