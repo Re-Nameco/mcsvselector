@@ -110,6 +110,11 @@ class ServerManager:
         try:
             self.settings.servers_dir.mkdir(parents=True, exist_ok=True)
             (self.settings.servers_dir / name).mkdir(exist_ok=True)
+        except PermissionError as exc:
+            raise ServerNotFoundError(
+                f"サーバーフォルダを作成できません: {name} ({exc})"
+                f"／ {self.settings.servers_dir} の所有者・権限を確認してください"
+            ) from exc
         except OSError as exc:
             raise ServerNotFoundError(f"サーバーフォルダを作成できません: {name} ({exc})") from exc
         server = find_server(self.settings.servers_dir, name)

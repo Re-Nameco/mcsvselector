@@ -250,3 +250,25 @@ def test_settings_defaults_used_in_compose(tmp_path: Path) -> None:
     assert 'TYPE: "VANILLA"' in result.content
     assert 'VERSION: "1.20.6"' in result.content
     assert 'MEMORY: "2G"' in result.content
+
+
+def test_data_dir_permission_error_has_actionable_hint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "servers"
+    server = make_server(root)
+    original_mkdir = Path.mkdir
+
+    def fake_mkdir(self: Path, *args, **kwargs):
+        if self.name == "data":
+            raise PermissionError(13, "Permission denied", str(self))
+        return original_mkdir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", fake_mkdir)
+    with pytest.raises(ScaffoldError) as excinfo:
+        ensure_compose(server, settings=make_settings(root), used_ports=set())
+
+    message = str(excinfo.value)
+    assert "データディレクトリを作成できません" in message
+    assert "chown -R" in message
+

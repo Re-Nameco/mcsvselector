@@ -12,6 +12,7 @@ import os
 import signal
 import sys
 from contextlib import suppress
+from pathlib import Path
 
 import discord
 from discord.ext import commands
@@ -59,6 +60,15 @@ def _setup_logging(level: str) -> None:
     logging.getLogger("discord.http").setLevel(logging.WARNING)
 
 
+def _unwritable_subdirs(root: Path) -> list[Path]:
+    """SERVERS_DIR 直下のうち、Bot ユーザーが書き込めないフォルダを返す。"""
+    try:
+        children = sorted(path for path in root.iterdir() if path.is_dir())
+    except OSError:
+        return []
+    return [path for path in children if not os.access(path, os.W_OK)]
+
+
 async def _check_environment(settings: Settings) -> None:
     """起動時の環境チェック。致命的なものだけ例外、その他は警告ログ。"""
     LOG.info("Python: %s", sys.version.split()[0])
@@ -71,10 +81,18 @@ async def _check_environment(settings: Settings) -> None:
     if servers_dir.is_dir():
         if not os.access(servers_dir, os.W_OK):
             LOG.warning(
-                "SERVERS_DIR に書き込みできません（compose 自動生成が失敗します）: %s", servers_dir
+                "SERVERS_DIR に書き込みできません（compose 自動生成が失敗します）: %s"
+                "（所有者/権限を確認してください）",
+                servers_dir,
             )
         else:
             LOG.info("サーバーフォルダ: %s", servers_dir)
+            for child in _unwritable_subdirs(servers_dir):
+                LOG.warning(
+                    "サーバーフォルダに書き込みできません（compose 自動生成が失敗します）: %s"
+                    "（所有者/権限を確認してください）",
+                    child,
+                )
     else:
         LOG.warning("SERVERS_DIR が存在しません: %s", servers_dir)
 

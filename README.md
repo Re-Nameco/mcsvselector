@@ -268,7 +268,7 @@ py -m venv .venv
 - `bot/core/*` は Discord に依存しないため、docker 無しでもフェイク（`tests/fakes.py`）で検証できます
 - `.gitattributes` で Python / shell / service / yaml を **LF 固定**しています（Windows で編集しても Ubuntu 側が壊れません）
 - 実機スモークテスト手順（Ubuntu）:
-  1. `SERVERS_DIR` に空フォルダを 1 つ作る
+  1. `SERVERS_DIR` に空フォルダを 1 つ作る（**必ず Bot ユーザーで**: `sudo -u mcbot mkdir -p /srv/minecraft/servers/Test`）
   2. `/mcserver list` で「compose 自動生成（新規構築）」と出ること
   3. `/mcserver init フォルダ名` で compose 生成内容を確認
   4. `/mcserver start フォルダ名` → `docker compose ps` で running、`/mcserver status` で SLP 応答を確認
@@ -320,6 +320,33 @@ sudo systemctl start mcbot
 - グローバル登録の場合は最大 1 時間待つ
 - Bot を `applications.commands` スコープ付きで招待したか確認
 - 既に同じ名前のコマンドが残っている場合は、一度 Discord の「連携サービス」から削除して再同期
+
+### `データディレクトリを作成できません` / `Permission denied`
+
+`SERVERS_DIR`（未設定なら既定の `./Servers` = `/opt/mcsvselector/Servers`）配下のサーバーフォルダを
+`sudo mkdir` で作ると所有者が root になり、Bot ユーザーが `data/` や compose を作れません
+（`/mcserver start` 実行時に発生）。
+
+```bash
+# 所有者を確認（root になっていたら chown で直す）
+ls -ld /opt/mcsvselector/Servers /opt/mcsvselector/Servers/*
+sudo chown -R mcbot:mcbot /opt/mcsvselector/Servers
+sudo systemctl restart mcbot
+```
+
+コードとデータを分ける構成（推奨）へ移す場合:
+
+```bash
+sudo systemctl stop mcbot
+sudo mkdir -p /srv/minecraft/servers
+sudo mv /opt/mcsvselector/Servers/* /srv/minecraft/servers/
+sudo chown -R mcbot:mcbot /srv/minecraft/servers
+sudo -u mcbot nano /opt/mcsvselector/.env      # SERVERS_DIR=/srv/minecraft/servers
+sudo systemctl start mcbot
+```
+
+> サーバーフォルダは `sudo -u mcbot mkdir -p ...` で作り、root で作らないでください。
+> `sudo bash /opt/mcsvselector/deploy/preflight.sh` は直下フォルダの書き込み可否も検査します。
 
 ### `docker compose` で permission denied
 

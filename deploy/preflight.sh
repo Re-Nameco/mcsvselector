@@ -165,6 +165,14 @@ if [ -d "$servers_dir" ]; then
     else
         fail "SERVERS_DIR に書き込めません: chown -R $SERVICE_USER:$SERVICE_GROUP $servers_dir"
     fi
+    if [ "$user_exists" -eq 1 ]; then
+        unwritable=$(as_user find "$servers_dir" -mindepth 1 -maxdepth 1 -type d ! -writable -exec basename {} \; 2>/dev/null | sort | tr '\n' ' ')
+        if [ -n "$unwritable" ]; then
+            fail "書き込みできないサーバーフォルダがあります（data/ を作れません）: $unwritable→ sudo chown -R $SERVICE_USER:$SERVICE_GROUP $servers_dir"
+        else
+            pass "既存のサーバーフォルダは書き込み可能です"
+        fi
+    fi
 else
     fail "SERVERS_DIR がありません: $servers_dir（mkdir -p して chown）"
 fi
