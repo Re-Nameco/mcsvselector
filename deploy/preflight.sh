@@ -114,6 +114,25 @@ as_user() {
     fi
 }
 
+check_free_space() {
+    label=$1
+    path=$2
+    avail=$(df -Pk "$path" 2>/dev/null | awk 'NR==2{print $4}')
+    case "$avail" in
+        '' | *[!0-9]*)
+            note "$label の空き容量を取得できません: $path"
+            return
+            ;;
+    esac
+    if [ "$avail" -lt 2097152 ]; then
+        fail "$label の空き容量が不足しています: $((avail / 1024)) MB（Minecraft イメージとワールドで 1GB 以上使います。docker system df で確認）"
+    elif [ "$avail" -lt 5242880 ]; then
+        note "$label の空き容量が少なめです: $((avail / 1024)) MB（5GB 以上を推奨）"
+    else
+        pass "$label の空き容量: $((avail / 1024)) MB"
+    fi
+}
+
 if [ -n "$EXEC_BIN" ] && [ -x "$EXEC_BIN" ]; then
     pass "ExecStart の実行ファイルが存在します: $EXEC_BIN"
     if [ "$user_exists" -eq 1 ] && as_user "$EXEC_BIN" -c 'import discord, mcstatus, yaml, dotenv' >/dev/null 2>&1; then
@@ -145,6 +164,12 @@ if [ "$user_exists" -eq 1 ] && command -v docker >/dev/null; then
     else
         fail "docker compose を実行できません: $compose_out"
     fi
+    docker_info=$(as_user docker info --format '{{.ServerVersion}}' 2>&1)
+    if [ $? -eq 0 ]; then
+        pass "Docker デーモンに接続できます: $(printf '%s' "$docker_info" | head -n 1)"
+    else
+        fail "Docker デーモンに接続できません（未起動・ソケット権限を確認）: $(printf '%s' "$docker_info" | head -n 1)"
+    fi
 fi
 
 servers_raw=""
@@ -160,6 +185,7 @@ case "$servers_raw" in
 esac
 if [ -d "$servers_dir" ]; then
     pass "SERVERS_DIR が存在します: $servers_dir"
+    check_free_space "SERVERS_DIR" "$servers_dir"
     if [ "$user_exists" -eq 1 ] && as_user test -w "$servers_dir"; then
         pass "SERVERS_DIR に書き込めます"
     else
@@ -175,6 +201,13 @@ if [ -d "$servers_dir" ]; then
     fi
 else
     fail "SERVERS_DIR がありません: $servers_dir（mkdir -p して chown）"
+fi
+
+if [ "$user_exists" -eq 1 ] && command -v docker >/dev/null; then
+    docker_root=$(as_user docker info --format '{{.DockerRootDir}}' 2>/dev/null | tr -d '\r')
+    if [ -n "$docker_root" ] && [ -d "$docker_root" ]; then
+        check_free_space "Docker データ" "$docker_root"
+    fi
 fi
 
 if [ -n "$WORKDIR" ] && [ "$(readlink -f "$WORKDIR" 2>/dev/null)" != "$(readlink -f "$REPO_DIR" 2>/dev/null)" ]; then

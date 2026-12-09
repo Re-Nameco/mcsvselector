@@ -112,7 +112,8 @@ class MCServerCog(commands.Cog):
         if isinstance(exc, ComposeError) and exc.detail:
             detail = exc.detail
             if len(detail) > ERROR_DETAIL_LIMIT:
-                detail = detail[:ERROR_DETAIL_LIMIT] + "\n…（省略）"
+                # 原因は末尾に出るため、先頭ではなく末尾を残す
+                detail = "…（省略）\n" + detail[-ERROR_DETAIL_LIMIT:]
             return f"{exc}\n```\n{detail}\n```"
         return str(exc) or exc.__class__.__name__
 

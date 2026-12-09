@@ -355,6 +355,33 @@ sudo usermod -aG docker mcbot
 sudo systemctl restart mcbot
 ```
 
+### `docker compose up` が失敗する（イメージ取得中に失敗）
+
+`docker compose up` はイメージ取得の進捗を `stderr` に大量に出すため、出力の先頭だけを表示すると
+`Pulling` / `Downloading` ばかりで本当の原因が分かりません。Bot は進捗行を除いた末尾を表示します。
+
+```
+docker compose up が失敗しました（exit 1）: ...: no space left on device
+```
+
+実機で直接確認する場合:
+
+```bash
+cd /opt/mcsvselector/Servers/UndertaleArena   # SERVERS_DIR 配下の該当フォルダ
+sudo -u mcbot docker compose up -d 2>&1 | tail -n 30
+df -h /var/lib/docker /opt
+sudo -u mcbot docker system df
+```
+
+- `no space left on device` → ディスク不足。`docker system df` で未使用イメージ/ボリュームを確認し、
+  `docker image prune -a` などで空ける（Minecraft イメージだけで約 1GB、ワールドも成長します）
+- `port is already allocated` / `address already in use` → `MC_PORT` が競合。`ss -ltnp | grep <ポート>`
+- `permission denied while trying to connect to the Docker daemon socket` → docker グループ（前節）
+- `dial tcp ... i/o timeout` / `x509` → プロキシ・DNS・ファイアウォールを確認
+
+`sudo bash deploy/preflight.sh` は `SERVERS_DIR` と Docker データディレクトリの空き容量
+（2GB 未満で NG、5GB 未満で WARN）および Docker デーモンへの接続も検査します。
+
 ### 起動したのに「まだ応答なし」
 
 - `START_WAIT_SECONDS` を延ばす（初回はイメージ取得＋ワールド生成で時間がかかります）

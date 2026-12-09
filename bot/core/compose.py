@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import dataclass
@@ -23,6 +24,45 @@ DEFAULT_VERSION_TIMEOUT = 30.0
 
 _KNOWN_SUBCOMMANDS = ("version", "config", "ps", "up", "stop", "start", "logs", "down")
 
+# イメージ取得中に docker compose が stderr へ出す進捗行（例: " a1b2c3d4e5f6 Downloading 1.2MB"）
+_PROGRESS_PATTERNS = (
+    re.compile(r"^\s*[0-9a-f]{12,64}\s"),
+    re.compile(r"^\s*#\d+\s"),
+)
+_PROGRESS_KEYWORDS = (
+    "Pulling fs layer",
+    "Pull complete",
+    "Pulling",
+    "Pulled",
+    "Waiting",
+    "Downloading",
+    "Download complete",
+    "Verifying Checksum",
+    "Extracting",
+    "Already exists",
+)
+
+
+def _is_progress_line(line: str) -> bool:
+    if any(keyword in line for keyword in _PROGRESS_KEYWORDS):
+        return True
+    return any(pattern.match(line) for pattern in _PROGRESS_PATTERNS)
+
+
+def summarize_compose_output(stdout: str, stderr: str, *, max_lines: int = 20) -> str:
+    """エラー表示用に compose の出力を要約する。
+
+    `docker compose up` はイメージ取得の進捗を stderr に大量に出すため、そのまま表示すると
+    本当のエラーが Discord の文字数上限で切れてしまう。進捗行を除いた末尾を返す。
+    """
+    text = "\n".join(part.strip() for part in (stderr, stdout) if part and part.strip())
+    lines = [line.rstrip() for line in text.splitlines() if line.strip()]
+    if not lines:
+        return ""
+    meaningful = [line for line in lines if not _is_progress_line(line)]
+    selected = meaningful or lines
+    return "\n".join(selected[-max_lines:])
+
 
 class ComposeError(RuntimeError):
     """docker compose 実行に関するエラー。"""
@@ -34,8 +74,7 @@ class ComposeError(RuntimeError):
 
     @property
     def detail(self) -> str:
-        parts = [part.strip() for part in (self.stderr, self.stdout) if part and part.strip()]
-        return "\n".join(parts)
+        return summarize_compose_output(self.stdout, self.stderr)
 
 
 @dataclass(frozen=True)
@@ -201,10 +240,11 @@ class ComposeClient:
         result = await self.runner.run(command, cwd=self.server.path, timeout=timeout)
         if check and result.returncode != 0:
             subcommand = _find_subcommand(args) or (args[0] if args else "compose")
-            detail = (result.stderr or result.stdout).strip()
+            detail = summarize_compose_output(result.stdout, result.stderr)
             message = f"docker compose {subcommand} が失敗しました（exit {result.returncode}）"
             if detail:
-                message = f"{message}: {detail.splitlines()[0]}"
+                # 最後の行が実際の原因（no space left on device など）になることが多い
+                message = f"{message}: {detail.splitlines()[-1]}"
             raise ComposeError(message, stdout=result.stdout, stderr=result.stderr)
         return result
 

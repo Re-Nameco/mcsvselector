@@ -16,6 +16,7 @@ from bot.core.compose import (
     is_running_container,
     parse_ps_output,
     parse_published_ports,
+    summarize_compose_output,
 )
 from tests.fakes import FakeRunner, make_detected
 
@@ -75,6 +76,48 @@ def test_up_failure_raises_compose_error(tmp_path: Path) -> None:
 
     assert "up" in str(excinfo.value)
     assert "boom" in excinfo.value.detail
+
+
+def test_up_failure_message_ignores_pull_progress(tmp_path: Path) -> None:
+    server = make_detected(tmp_path, "Aserver", compose=True)
+    stderr = "\n".join(
+        [
+            " Image itzg/minecraft-server:latest Pulling",
+            " 4f4fb700ef54 Pulling fs layer 0B",
+            " eac9fc1d0891 Downloading 3.146MB",
+            " eac9fc1d0891 Download complete 0B",
+            "failed to register layer: write /var/lib/docker/tmp/GetImageBlob123: no space left on device",
+        ]
+    )
+    runner = FakeRunner(up_result=CommandResult(1, "", stderr))
+    client = ComposeClient(server, runner=runner)
+
+    with pytest.raises(ComposeError) as excinfo:
+        asyncio.run(client.up())
+
+    message = str(excinfo.value)
+    assert "no space left on device" in message
+    assert "Downloading" not in message
+    detail = excinfo.value.detail
+    assert "no space left on device" in detail
+    assert "Downloading" not in detail
+
+
+def test_summarize_compose_output_keeps_error_lines() -> None:
+    stderr = "\n".join(
+        [
+            " a1b2c3d4e5f6 Downloading 1.049MB",
+            " a1b2c3d4e5f6 Pull complete 0B",
+            "Error response from daemon: driver failed programming external connectivity",
+            "Bind for 0.0.0.0:25565 failed: port is already allocated",
+        ]
+    )
+    summary = summarize_compose_output("", stderr)
+    assert summary.splitlines()[-1] == "Bind for 0.0.0.0:25565 failed: port is already allocated"
+    assert "Downloading" not in summary
+    # 進捗行しかない場合は元の末尾をそのまま返す
+    only_progress = " a1b2c3d4e5f6 Downloading 1.049MB"
+    assert summarize_compose_output("", only_progress).strip() == only_progress.strip()
 
 
 def test_ps_parsing_json_array(tmp_path: Path) -> None:
