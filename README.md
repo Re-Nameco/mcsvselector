@@ -24,9 +24,17 @@ Discord ──(slash command)──▶ Bot (Python / systemd)
 | 項目 | 内容 |
 | --- | --- |
 | OS | Ubuntu 22.04 / 24.04（LAN 内サーバー） |
-| Python | 3.10 以上（3.12 推奨） |
+| Python | 3.10 以上（3.12 推奨）＋ `python3-venv` |
 | Docker | Docker Engine + Compose v2（`docker compose version` が通ること） |
+| その他 | `git`（`sudo apt install -y git python3-venv`） |
 | Discord | Bot トークン、`applications.commands` スコープで招待済みであること |
+
+Docker が未導入の場合は先に入れておきます（公式手順: <https://docs.docker.com/engine/install/ubuntu/>）。
+Compose v2 は Docker Engine に同梱されています（`docker compose version` で確認）。
+
+> **clone と `.env` の設定だけでは動きません。** このリポジトリに含まれるのはコードのみで、
+> 実行ユーザー・Python 仮想環境・systemd ユニットの登録・`SERVERS_DIR` の作成は下記の手順で個別に行います。
+> `.env` / `Servers/` / `.venv/` は `.gitignore` 対象のため、clone 直後には存在しません。
 
 依存ライブラリ: `discord.py` / `mcstatus` / `python-dotenv` / `PyYAML`（`requirements.txt`）
 
@@ -35,8 +43,12 @@ Discord ──(slash command)──▶ Bot (Python / systemd)
 ### 1. 実行ユーザーとディレクトリ
 
 ```bash
+sudo apt update
+sudo apt install -y git python3-venv      # venv / git が未導入の場合
+
 sudo useradd --system --create-home --shell /usr/sbin/nologin mcbot
 sudo usermod -aG docker mcbot          # docker グループは実質 root 相当（後述の注意を参照）
+sudo systemctl enable --now docker     # Docker の自動起動も有効化
 sudo mkdir -p /opt/mcsvselector /srv/minecraft/servers
 sudo chown -R mcbot:mcbot /opt/mcsvselector /srv/minecraft/servers
 ```
