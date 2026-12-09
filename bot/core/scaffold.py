@@ -156,9 +156,10 @@ def read_env_port(env_path: Path) -> int | None:
     return None
 
 
-def read_server_properties_port(root: Path) -> int | None:
-    """server.properties の server-port を読む（ルート直下と data/ を確認）。"""
+def read_server_properties(root: Path) -> dict[str, str]:
+    """server.properties の key=value を読む（ルート直下と data/ を確認、ルート優先）。"""
     root = Path(root)
+    values: dict[str, str] = {}
     for candidate in (root / "server.properties", root / "data" / "server.properties"):
         if not candidate.is_file():
             continue
@@ -171,13 +172,19 @@ def read_server_properties_port(root: Path) -> int | None:
             if not stripped or stripped.startswith("#") or "=" not in stripped:
                 continue
             key, _, value = stripped.partition("=")
-            if key.strip() != "server-port":
-                continue
-            try:
-                return int(value.strip())
-            except ValueError:
-                return None
-    return None
+            values.setdefault(key.strip(), value.strip())
+    return values
+
+
+def read_server_properties_port(root: Path) -> int | None:
+    """server.properties の server-port を読む（ルート直下と data/ を確認）。"""
+    value = read_server_properties(root).get("server-port")
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except ValueError:
+        return None
 
 
 def resolve_declared_port(server: DetectedServer) -> int | None:
@@ -263,7 +270,8 @@ def ensure_compose(server: DetectedServer, *, settings: Settings, used_ports: se
     data_dir = resolve_data_dir(server, overrides)
     template = TEMPLATE_EXISTING if data_dir == "." else TEMPLATE_FRESH
     # 既存 server.properties のポートを尊重する（ホスト側と公開ポートを一致させる）
-    preferred_port = overrides.port if overrides.port is not None else read_server_properties_port(server.path)
+    properties_port = read_server_properties_port(server.path)
+    preferred_port = overrides.port if overrides.port is not None else properties_port
     port = allocate_port(used_ports, preferred_port, settings.port_range)
 
     if template == TEMPLATE_EXISTING:
@@ -277,6 +285,9 @@ def ensure_compose(server: DetectedServer, *, settings: Settings, used_ports: se
             "CUSTOM_SERVER": _pick_custom_server(server),
             "TZ": BOT_TIMEZONE,
             "FALLBACK_PORT": str(settings.port_range_start),
+            # コンテナ内のサーバーは server.properties の server-port で待ち受けるため、
+            # 公開先（コンテナ側）もそのポートに合わせる
+            "CONTAINER_PORT": str(properties_port or 25565),
         }
     else:
         tokens = {

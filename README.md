@@ -439,6 +439,28 @@ sudo journalctl -u mcbot -n 50 --no-pager
   公開ポート（`MC_PORT`）が食い違っていないか注意
 - SLP は `MC_STATUS_HOST:公開ポート` に投げます。Bot が別ホストの場合は `MC_STATUS_HOST` を変更
 
+### SLP が `BrokenPipeError: [Errno 32] Broken pipe` になる
+
+コンテナが「起動中」でも、コンテナ内の Minecraft がまだ待ち受けていない／公開先ポートがずれていると、
+Docker のポート転送が接続を切るため BrokenPipe になります（`Connection refused` にならない点が紛らわしい）。
+
+```bash
+cd /opt/mcsvselector/Servers/UndertaleArena
+# 1) 起動しきっているか（"Done (" が出ていれば待ち受け開始済み）
+sudo -u mcbot docker compose logs --tail=100
+# 2) ホスト→コンテナの対応（PublishedPort / TargetPort）と server.properties を突き合わせる
+sudo -u mcbot docker compose ps --format json
+sudo -u mcbot grep -E '^server-(ip|port)=' server.properties data/server.properties 2>/dev/null
+```
+
+- `TargetPort` と `server-port` が違う → compose の `ports` を `"${MC_PORT:-25565}:<server-port>"` に直して
+  `docker compose up -d`（Bot が生成する既存サーバー用 compose は自動で合わせますが、生成済みファイルは
+  書き換えません）
+- `server-ip` が `127.0.0.1` などになっている → 空にする（コンテナ外から届きません）
+- `Done (` がまだ出ていない → 起動中。数分待ってから `/mcserver status` を再実行
+- Bot はオフライン時、`server-ip` の設定や `TargetPort` と `server-port` の不一致を検出すると
+  status のエラー文にヒントを添えます
+
 ### compose が自動生成されない
 
 - フォルダ名が `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$` に一致しているか

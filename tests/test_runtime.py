@@ -247,6 +247,57 @@ def test_status_prefers_actual_running_port(tmp_path: Path) -> None:
     assert probe.calls[-1] == ("127.0.0.1", 20099, 0.5)
 
 
+def test_status_offline_mentions_container_port_mismatch(tmp_path: Path) -> None:
+    root = tmp_path / "servers"
+    root.mkdir()
+    server = make_detected(root, "Aserver", compose=True)
+    (server.path / ENV_FILENAME).write_text("MC_PORT=20099\n", encoding="utf-8")
+    (server.path / "server.properties").write_text("server-port=25570\n", encoding="utf-8")
+    runner = FakeRunner(ps_outputs=[RUNNING_PS_WITH_PORTS])
+    probe = FakeProbe([PingResult(online=False, error="BrokenPipeError: [Errno 32] Broken pipe")])
+    manager = ServerManager(make_settings(root), runner=runner, probe=probe)
+
+    status = asyncio.run(manager.status("Aserver"))
+
+    assert status.port == 20099
+    assert status.ping.online is False
+    error = status.ping.error or ""
+    assert "BrokenPipeError" in error
+    assert "server-port=25570" in error
+
+
+def test_status_offline_mentions_server_ip(tmp_path: Path) -> None:
+    root = tmp_path / "servers"
+    root.mkdir()
+    server = make_detected(root, "Aserver", compose=True)
+    (server.path / ENV_FILENAME).write_text("MC_PORT=20099\n", encoding="utf-8")
+    (server.path / "server.properties").write_text(
+        "server-port=25565\nserver-ip=127.0.0.1\n", encoding="utf-8"
+    )
+    runner = FakeRunner(ps_outputs=[RUNNING_PS_WITH_PORTS])
+    probe = FakeProbe([PingResult(online=False, error="BrokenPipeError: [Errno 32] Broken pipe")])
+    manager = ServerManager(make_settings(root), runner=runner, probe=probe)
+
+    status = asyncio.run(manager.status("Aserver"))
+
+    assert "server-ip=127.0.0.1" in (status.ping.error or "")
+
+
+def test_status_offline_error_unchanged_when_settings_match(tmp_path: Path) -> None:
+    root = tmp_path / "servers"
+    root.mkdir()
+    server = make_detected(root, "Aserver", compose=True)
+    (server.path / ENV_FILENAME).write_text("MC_PORT=20099\n", encoding="utf-8")
+    (server.path / "server.properties").write_text("server-port=25565\n", encoding="utf-8")
+    runner = FakeRunner(ps_outputs=[RUNNING_PS_WITH_PORTS])
+    probe = FakeProbe([PingResult(online=False, error="TimeoutError: timed out")])
+    manager = ServerManager(make_settings(root), runner=runner, probe=probe)
+
+    status = asyncio.run(manager.status("Aserver"))
+
+    assert status.ping.error == "TimeoutError: timed out"
+
+
 def test_start_already_running_uses_actual_port(tmp_path: Path) -> None:
     root = tmp_path / "servers"
     root.mkdir()

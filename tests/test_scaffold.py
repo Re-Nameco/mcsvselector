@@ -20,6 +20,7 @@ from bot.core.scaffold import (  # noqa: E402
     ensure_compose,
     load_overrides,
     read_env_port,
+    read_server_properties,
     read_server_properties_port,
     resolve_declared_port,
     resolve_display_name,
@@ -55,7 +56,7 @@ def test_generates_fresh_compose(tmp_path: Path) -> None:
     assert 'TYPE: "PAPER"' in result.content
     assert 'VERSION: "LATEST"' in result.content
     assert 'EULA: "TRUE"' in result.content
-    assert "${MC_PORT:-25565}" in result.content
+    assert "${MC_PORT:-25565}:25565" in result.content
     assert (server.path / "data").is_dir()
     assert read_env_port(server.path / ENV_FILENAME) == 25565
 
@@ -79,6 +80,8 @@ def test_uses_existing_files_template(tmp_path: Path) -> None:
     # server.properties のポートが使われているので別ポートが割り当てられる
     assert result.port == 25565
     assert read_env_port(path / ENV_FILENAME) == 25565
+    # コンテナ内は server.properties の server-port で待ち受けるので公開先も合わせる
+    assert '"${MC_PORT:-25565}:25570"' in result.content
 
 
 def test_picks_other_jar_when_server_jar_absent(tmp_path: Path) -> None:
@@ -175,7 +178,23 @@ def test_prefers_server_properties_port(tmp_path: Path) -> None:
 
     assert result.port == 25570
     assert read_env_port(path / ENV_FILENAME) == 25570
-    assert "${MC_PORT:-25565}" in result.content
+    assert '"${MC_PORT:-25565}:25570"' in result.content
+
+
+def test_existing_properties_port_outside_range_is_kept(tmp_path: Path) -> None:
+    root = tmp_path / "servers"
+    path = root / "Aserver"
+    path.mkdir(parents=True)
+    (path / "server.jar").write_bytes(b"")
+    (path / "server.properties").write_text("server-port=20099\n", encoding="utf-8")
+    server = discover_servers(root)[0]
+
+    result = ensure_compose(server, settings=make_settings(root), used_ports=set())
+
+    # PORT_RANGE 外でも既存サーバーの待ち受けポートを尊重する（コンテナ側も 20099）
+    assert result.port == 20099
+    assert read_env_port(path / ENV_FILENAME) == 20099
+    assert '"${MC_PORT:-25565}:20099"' in result.content
 
 
 def test_allocate_port_prefers_free_port() -> None:
@@ -216,6 +235,22 @@ def test_invalid_folder_name_is_rejected(tmp_path: Path) -> None:
     server = discover_servers(root)[0]
     with pytest.raises(ScaffoldError):
         ensure_compose(server, settings=make_settings(root), used_ports=set())
+
+
+def test_read_server_properties_prefers_root(tmp_path: Path) -> None:
+    (tmp_path / "server.properties").write_text(
+        "server-port=25570\nserver-ip=127.0.0.1\n", encoding="utf-8"
+    )
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "server.properties").write_text(
+        "server-port=25580\nmotd=data\n", encoding="utf-8"
+    )
+
+    properties = read_server_properties(tmp_path)
+
+    assert properties["server-port"] == "25570"
+    assert properties["server-ip"] == "127.0.0.1"
+    assert properties["motd"] == "data"
 
 
 def test_read_server_properties_port_from_data_dir(tmp_path: Path) -> None:

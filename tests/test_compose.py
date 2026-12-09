@@ -15,6 +15,7 @@ from bot.core.compose import (
     compose_version,
     is_running_container,
     parse_container_published_ports,
+    parse_container_target_ports,
     parse_ps_output,
     parse_published_ports,
     summarize_compose_output,
@@ -190,6 +191,8 @@ def test_running_ports_from_ps_publishers(tmp_path: Path) -> None:
     assert asyncio.run(client.running_ports()) == {20099}
     assert parse_container_published_ports(containers) == {20099}
     assert parse_container_published_ports([]) == set()
+    assert parse_container_target_ports(containers) == {25565, 25575}
+    assert parse_container_target_ports([]) == set()
 
 
 def test_parse_ps_and_ports_helpers() -> None:

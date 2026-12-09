@@ -14,6 +14,7 @@ from .compose import (
     ComposeError,
     is_running_container,
     parse_container_published_ports,
+    parse_container_target_ports,
 )
 from .discovery import SERVER_NAME_PATTERN, DetectedServer, discover_servers, find_server
 from .locks import LockRegistry
@@ -22,6 +23,7 @@ from .scaffold import (
     ScaffoldResult,
     ensure_compose,
     read_env_port,
+    read_server_properties,
     read_server_properties_port,
     resolve_declared_port,
 )
@@ -300,6 +302,7 @@ class ServerManager:
         server = self.get(name)
         declared = resolve_declared_port(server)
         compose_running = False
+        containers: list[dict] = []
         running_ports: set[int] = set()
         config_ports: set[int] = set()
         if server.compose_file is not None:
@@ -333,12 +336,55 @@ class ServerManager:
             ping = await self.probe.ping(
                 self.settings.mc_status_host, port, self.settings.status_timeout_seconds
             )
+        if not ping.online and compose_running:
+            ping = self._annotate_offline_ping(ping, containers, server)
         return ServerStatus(
             server=server,
             port=port,
             compose_running=compose_running,
             ping=ping,
             declared_port=declared,
+        )
+
+    @staticmethod
+    def _annotate_offline_ping(
+        ping: PingResult, containers: list[dict], server: DetectedServer
+    ) -> PingResult:
+        """応答なしのとき、設定の食い違いらしき原因をエラー文に添える。"""
+        properties = read_server_properties(server.path)
+        hints: list[str] = []
+        server_ip = properties.get("server-ip")
+        if server_ip:
+            hints.append(
+                f"server.properties の server-ip={server_ip} が設定されています（コンテナでは空にしてください）"
+            )
+
+        raw_internal = properties.get("server-port", "25565")
+        try:
+            internal_port: int | None = int(raw_internal)
+        except ValueError:
+            internal_port = None
+            hints.append(f"server.properties の server-port={raw_internal} が数値ではありません")
+
+        targets = parse_container_target_ports(containers)
+        if targets and internal_port is not None and internal_port not in targets:
+            ports_text = ", ".join(str(port) for port in sorted(targets))
+            hints.append(
+                f"コンテナ側の公開先 {ports_text} と server.properties の "
+                f"server-port={internal_port} が一致していません"
+            )
+
+        if not hints:
+            return ping
+        detail = ping.error or "応答を確認できませんでした"
+        return PingResult(
+            online=False,
+            version=ping.version,
+            motd=ping.motd,
+            players_online=ping.players_online,
+            players_max=ping.players_max,
+            latency_ms=ping.latency_ms,
+            error=f"{detail}（{' / '.join(hints)}）",
         )
 
     async def status_all(self) -> list[ServerStatus]:

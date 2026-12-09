@@ -216,6 +216,26 @@ def parse_container_published_ports(containers: list[dict]) -> set[int]:
     return ports
 
 
+def parse_container_target_ports(containers: list[dict]) -> set[int]:
+    """`docker compose ps --format json` の `Publishers` からコンテナ側ポートを集める。"""
+    ports: set[int] = set()
+    for container in containers:
+        publishers = container.get("Publishers")
+        if not isinstance(publishers, list):
+            continue
+        for entry in publishers:
+            if not isinstance(entry, dict):
+                continue
+            target = entry.get("TargetPort")
+            try:
+                port = int(target)
+            except (TypeError, ValueError):
+                continue
+            if port > 0:
+                ports.add(port)
+    return ports
+
+
 async def compose_version(docker_bin: str = "docker", runner: CommandRunner | None = None) -> tuple[bool, str]:
     """docker compose が使えるかを確認する（起動時に警告するだけ）。"""
     runner = runner or SubprocessRunner()

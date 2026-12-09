@@ -17,6 +17,6 @@ services:
       CUSTOM_SERVER: "__CUSTOM_SERVER__"
       TZ: "__TZ__"
     ports:
-      - "${MC_PORT:-__FALLBACK_PORT__}:25565"
+      - "${MC_PORT:-__FALLBACK_PORT__}:__CONTAINER_PORT__"
     volumes:
       - ./:/data
