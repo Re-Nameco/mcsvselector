@@ -7,14 +7,27 @@ from typing import TYPE_CHECKING
 
 import discord
 from discord import app_commands
-from discord.ext import commands
+from discord.ext import commands, tasks
 
+from ..core.autostop import AutoStopMonitor
 from ..core.compose import ComposeError
+from ..core.discovery import DetectedServer
 from ..core.runtime import ServerBusyError, ServerManager, ServerNotFoundError
 from ..core.scaffold import ScaffoldError, resolve_display_name
+from ..core.server_settings import (
+    ServerSettings,
+    ServerSettingsError,
+    load_server_settings,
+    save_server_settings,
+    settings_path,
+)
 from ..ui.embeds import (
+    SettingsEntry,
     build_scaffold_embed,
     build_server_list_embed,
+    build_settings_all_embed,
+    build_settings_embed,
+    build_settings_update_all_embed,
     build_start_embed,
     build_status_all_embed,
     build_status_embed,
@@ -70,9 +83,36 @@ class MCServerCog(commands.Cog):
         self.bot = bot
         self.manager = bot.server_manager
         self.settings = bot.settings
+        self.auto_stop = AutoStopMonitor(
+            self.manager, default_minutes=self.settings.auto_stop_default_minutes
+        )
+        self._auto_stop_loop = tasks.loop(
+            seconds=max(1.0, self.settings.auto_stop_poll_seconds)
+        )(self._auto_stop_tick)
         if not self.settings.has_allowlist:
             # 許可リストを使わない場合は Manage Server 権限を持つ人のみ表示
             self.group.default_permissions = discord.Permissions(manage_guild=True)
+            self.settings_command.default_permissions = discord.Permissions(manage_guild=True)
+
+    # ---- ライフサイクル ------------------------------------------------
+    async def cog_load(self) -> None:
+        self._auto_stop_loop.start()
+
+    def cog_unload(self) -> None:
+        self._auto_stop_loop.cancel()
+
+    async def _auto_stop_tick(self) -> None:
+        try:
+            outcomes = await self.auto_stop.tick()
+        except Exception:  # noqa: BLE001 - 監視ループを止めない
+            LOG.exception("自動停止の監視中にエラーが発生しました")
+            return
+        for outcome in outcomes:
+            LOG.info(
+                "プレイヤー不在が %d 分続いたため %s を自動停止しました",
+                outcome.minutes,
+                outcome.server_name,
+            )
 
     # ---- 権限 ----------------------------------------------------------
     def _is_allowed(self, interaction: discord.Interaction) -> bool:
@@ -251,6 +291,116 @@ class MCServerCog(commands.Cog):
             await interaction.edit_original_response(content=f"❌ **{name}**: {self._error_text(exc)}")
             return
         await interaction.edit_original_response(content="", embed=build_scaffold_embed(name, scaffold))
+
+    # ---- 設定 ----------------------------------------------------------
+    def _settings_entry(self, server: DetectedServer) -> SettingsEntry:
+        """1 サーバーの現在の設定を読む（失敗も SettingsEntry で返す）。"""
+        try:
+            settings = load_server_settings(
+                server.path, default_minutes=self.settings.auto_stop_default_minutes
+            )
+        except ServerSettingsError as exc:
+            return SettingsEntry(server_name=server.name, error=str(exc))
+        return SettingsEntry(
+            server_name=server.name,
+            settings=settings,
+            configured=settings_path(server.path).is_file(),
+        )
+
+    def _update_settings_entry(
+        self,
+        server: DetectedServer,
+        *,
+        auto_stop: bool | None,
+        minutes: int | None,
+    ) -> SettingsEntry:
+        """1 サーバーの設定を更新する（指定した項目だけ変更）。"""
+        try:
+            current = load_server_settings(
+                server.path, default_minutes=self.settings.auto_stop_default_minutes
+            )
+            updated = ServerSettings(
+                auto_stop_enabled=current.auto_stop_enabled if auto_stop is None else auto_stop,
+                auto_stop_minutes=current.auto_stop_minutes if minutes is None else int(minutes),
+            )
+            save_server_settings(server.path, updated)
+        except ServerSettingsError as exc:
+            return SettingsEntry(server_name=server.name, error=str(exc))
+        return SettingsEntry(server_name=server.name, settings=updated, configured=True)
+
+    async def _settings_all(
+        self,
+        interaction: discord.Interaction,
+        *,
+        auto_stop: bool | None,
+        minutes: int | None,
+    ) -> None:
+        """`name` 省略時の表示・一括更新。"""
+        servers = [server for server in self.manager.discover() if server.valid_name]
+        if not servers:
+            await interaction.edit_original_response(
+                content=f"サーバーが見つかりません（検知フォルダ: `{self.settings.servers_dir}`）。"
+            )
+            return
+
+        if auto_stop is None and minutes is None:
+            embed = build_settings_all_embed(
+                [self._settings_entry(server) for server in servers]
+            )
+        else:
+            entries = [
+                self._update_settings_entry(server, auto_stop=auto_stop, minutes=minutes)
+                for server in servers
+            ]
+            embed = build_settings_update_all_embed(
+                entries, auto_stop=auto_stop, minutes=minutes
+            )
+        await interaction.edit_original_response(content="", embed=embed)
+
+    @app_commands.command(
+        name="settings",
+        description="サーバーごとの設定（プレイヤー不在時の自動停止など）を表示・変更します",
+    )
+    @app_commands.describe(
+        name="設定するサーバーのフォルダ名（省略時はすべてのサーバー）",
+        auto_stop="プレイヤー不在時に自動停止するか（省略時は変更しません）",
+        minutes="自動停止までの無人の時間（分）。1〜1440、省略時は変更しません",
+    )
+    @app_commands.autocomplete(name=_name_autocomplete)
+    async def settings_command(
+        self,
+        interaction: discord.Interaction,
+        name: str | None = None,
+        auto_stop: bool | None = None,
+        minutes: app_commands.Range[int, 1, 1440] | None = None,
+    ) -> None:
+        if not await self._ensure_allowed(interaction):
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        if name is None:
+            await self._settings_all(interaction, auto_stop=auto_stop, minutes=minutes)
+            return
+
+        try:
+            server = self.manager.get(name)
+        except ServerNotFoundError as exc:
+            LOG.info("設定の対象が見つかりません: %s (%s)", name, exc)
+            await interaction.edit_original_response(content=f"❌ **{name}**: {self._error_text(exc)}")
+            return
+
+        entry = (
+            self._settings_entry(server)
+            if auto_stop is None and minutes is None
+            else self._update_settings_entry(server, auto_stop=auto_stop, minutes=minutes)
+        )
+        if entry.error is not None or entry.settings is None:
+            detail = entry.error or "設定を読み込めませんでした"
+            LOG.info("設定の処理に失敗しました: %s (%s)", name, detail)
+            await interaction.edit_original_response(content=f"❌ **{name}**: {detail}")
+            return
+        await interaction.edit_original_response(
+            content="", embed=build_settings_embed(server, entry.settings)
+        )
 
     # ---- エラーハンドラ -------------------------------------------------
     async def cog_app_command_error(self, interaction: discord.Interaction, error: Exception) -> None:

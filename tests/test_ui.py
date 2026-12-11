@@ -10,7 +10,14 @@ discord = pytest.importorskip("discord")
 
 from bot.cogs import mcserver  # noqa: E402
 from bot.core.discovery import DetectedServer  # noqa: E402
-from bot.ui.embeds import build_server_list_embed, build_start_embed  # noqa: E402
+from bot.ui.embeds import (  # noqa: E402
+    SettingsEntry,
+    build_server_list_embed,
+    build_settings_all_embed,
+    build_settings_embed,
+    build_settings_update_all_embed,
+    build_start_embed,
+)
 from bot.ui.views import PAGE_SIZE, MenuView  # noqa: E402
 
 
@@ -24,6 +31,19 @@ def make_server(name: str, *, compose: bool = False) -> DetectedServer:
     )
 
 
+def make_cog(servers_dir: Path):
+    from bot.config import Settings
+    from bot.core.runtime import ServerManager
+
+    class FakeBot:
+        pass
+
+    bot = FakeBot()
+    bot.settings = Settings(token="token", servers_dir=servers_dir)
+    bot.server_manager = ServerManager(bot.settings)
+    return mcserver.MCServerCog(bot)
+
+
 def test_bot_module_imports() -> None:
     import bot.main as main_module
 
@@ -34,6 +54,16 @@ def test_cog_registers_expected_commands() -> None:
     names = {command.name for command in mcserver.MCServerCog.group.commands}
     assert names == {"menu", "list", "start", "stop", "status", "init"}
     assert mcserver.MCServerCog.group.name == "mcserver"
+
+
+def test_cog_registers_settings_command() -> None:
+    command = mcserver.MCServerCog.settings_command
+
+    assert command.name == "settings"
+    parameters = {parameter.name: parameter for parameter in command.parameters}
+    assert list(parameters) == ["name", "auto_stop", "minutes"]
+    # name を省略すると全サーバーが対象になる
+    assert parameters["name"].required is False
 
 
 async def _noop(interaction, name: str) -> None:  # pragma: no cover - 呼ばれない
@@ -72,6 +102,131 @@ def test_embed_renders_server_list() -> None:
     text = "\n".join(field.value for field in embed.fields)
     assert "Aserver" in text
     assert "compose あり" in text
+
+
+def test_cog_init_registers_settings_and_monitor(tmp_path: Path) -> None:
+    cog = make_cog(tmp_path)
+
+    assert cog.settings_command.name == "settings"
+    # 許可リストが空なら Manage Server 権限保持者だけに表示する
+    assert cog.settings_command.default_permissions.manage_guild is True
+    assert cog.auto_stop.default_minutes == 10
+    assert cog._auto_stop_loop.is_running() is False
+
+
+def test_embed_renders_settings() -> None:
+    from bot.core.server_settings import ServerSettings
+
+    embed = build_settings_embed(
+        make_server("Aserver"), ServerSettings(auto_stop_enabled=True, auto_stop_minutes=10)
+    )
+
+    assert embed.title == "設定: Aserver"
+    values = "\n".join(field.value for field in embed.fields)
+    assert "有効" in values
+    assert "10 分" in values
+
+
+def test_embed_renders_all_settings() -> None:
+    from bot.core.server_settings import ServerSettings
+
+    entries = [
+        SettingsEntry(
+            "Aserver",
+            ServerSettings(auto_stop_enabled=True, auto_stop_minutes=10),
+            configured=True,
+        ),
+        SettingsEntry("Bserver", ServerSettings(auto_stop_minutes=10)),
+        SettingsEntry("Cserver", error="設定が壊れています"),
+    ]
+
+    embed = build_settings_all_embed(entries)
+
+    assert embed.title == "全サーバーの設定"
+    text = "\n".join(field.value for field in embed.fields)
+    assert "Aserver" in text
+    assert "✅ 有効" in text
+    assert "未設定" in text
+    assert "設定が壊れています" in text
+
+
+def test_embed_renders_settings_update_all() -> None:
+    from bot.core.server_settings import ServerSettings
+
+    entries = [
+        SettingsEntry(
+            "Aserver",
+            ServerSettings(auto_stop_enabled=True, auto_stop_minutes=15),
+            configured=True,
+        )
+    ]
+
+    embed = build_settings_update_all_embed(entries, auto_stop=True, minutes=15)
+
+    assert "更新しました" in (embed.title or "")
+    assert "自動停止 → ✅ 有効" in (embed.description or "")
+    assert "無人時間 → 15 分" in (embed.description or "")
+    assert "成功 1" in (embed.footer.text or "")
+
+
+def test_cog_applies_settings_to_all_servers(tmp_path: Path) -> None:
+    from bot.core.server_settings import (
+        SETTINGS_FILENAME,
+        ServerSettings,
+        load_server_settings,
+    )
+
+    servers_dir = tmp_path / "Servers"
+    servers_dir.mkdir()
+    for name in ("Aserver", "Bserver"):
+        (servers_dir / name).mkdir()
+    (servers_dir / "invalid name").mkdir()
+    cog = make_cog(servers_dir)
+
+    servers = [server for server in cog.manager.discover() if server.valid_name]
+    entries = [
+        cog._update_settings_entry(server, auto_stop=True, minutes=10) for server in servers
+    ]
+
+    assert {entry.server_name for entry in entries} == {"Aserver", "Bserver"}
+    assert all(entry.error is None for entry in entries)
+    for name in ("Aserver", "Bserver"):
+        assert (servers_dir / name / SETTINGS_FILENAME).is_file()
+        assert load_server_settings(servers_dir / name) == ServerSettings(
+            auto_stop_enabled=True, auto_stop_minutes=10
+        )
+    # フォルダ名が不正なものは対象外
+    assert not (servers_dir / "invalid name" / SETTINGS_FILENAME).exists()
+
+
+def test_cog_all_update_keeps_unspecified_values_and_skips_broken_file(tmp_path: Path) -> None:
+    from bot.core.server_settings import (
+        SETTINGS_FILENAME,
+        ServerSettings,
+        load_server_settings,
+        save_server_settings,
+    )
+
+    servers_dir = tmp_path / "Servers"
+    servers_dir.mkdir()
+    (servers_dir / "Aserver").mkdir()
+    (servers_dir / "Bserver").mkdir()
+    save_server_settings(servers_dir / "Aserver", ServerSettings(True, 30))
+    (servers_dir / "Bserver" / SETTINGS_FILENAME).write_text("{not json", encoding="utf-8")
+    cog = make_cog(servers_dir)
+
+    servers = [server for server in cog.manager.discover() if server.valid_name]
+    entries = [
+        cog._update_settings_entry(server, auto_stop=None, minutes=5) for server in servers
+    ]
+    by_name = {entry.server_name: entry for entry in entries}
+
+    # 指定していない自動停止の有効/無効は維持し、分数だけ変更する
+    assert by_name["Aserver"].error is None
+    assert load_server_settings(servers_dir / "Aserver") == ServerSettings(True, 5)
+    # 壊れた設定ファイルは上書きせず、そのサーバーだけ失敗として返す
+    assert by_name["Bserver"].error is not None
+    assert (servers_dir / "Bserver" / SETTINGS_FILENAME).read_text(encoding="utf-8") == "{not json"
 
 
 def test_embed_renders_start_result() -> None:

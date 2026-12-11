@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 import discord
@@ -10,9 +11,20 @@ import discord
 from ..core.discovery import DetectedServer
 from ..core.runtime import ServerStatus, StartOutcome, StopOutcome
 from ..core.scaffold import ScaffoldResult
+from ..core.server_settings import ServerSettings, settings_path
 
 FIELD_VALUE_LIMIT = 1000
 CODE_BLOCK_LIMIT = 1800
+
+
+@dataclass(frozen=True)
+class SettingsEntry:
+    """`/settings` の一覧・一括更新結果に使う 1 サーバー分の情報。"""
+
+    server_name: str
+    settings: ServerSettings | None = None
+    error: str | None = None
+    configured: bool = False
 
 
 def _chunks(lines: Iterable[str], limit: int = FIELD_VALUE_LIMIT) -> list[str]:
@@ -187,6 +199,101 @@ def build_stop_embed(outcome: StopOutcome) -> discord.Embed:
         title=f"{outcome.server.name} は起動していません",
         color=discord.Color.dark_grey(),
     )
+
+
+def _settings_value_text(settings: ServerSettings) -> str:
+    state = "✅ 有効" if settings.auto_stop_enabled else "無効"
+    return f"自動停止 {state} / {settings.auto_stop_minutes} 分"
+
+
+def _settings_bullet(entry: SettingsEntry) -> str:
+    if entry.error is not None:
+        return f"❌ **{entry.server_name}** — {_truncate(entry.error, 200)}"
+    text = _settings_value_text(entry.settings or ServerSettings())
+    if not entry.configured:
+        text = f"未設定（既定: {text}）"
+    return f"• **{entry.server_name}** — {text}"
+
+
+def _settings_result_bullet(entry: SettingsEntry) -> str:
+    if entry.error is not None:
+        return f"❌ **{entry.server_name}** — {_truncate(entry.error, 200)}"
+    return f"✅ **{entry.server_name}** — {_settings_value_text(entry.settings or ServerSettings())}"
+
+
+def build_settings_embed(server: DetectedServer, settings: ServerSettings) -> discord.Embed:
+    """`/settings` の表示用 Embed。"""
+    enabled = settings.auto_stop_enabled
+    embed = discord.Embed(
+        title=f"設定: {server.name}",
+        description=(
+            "プレイヤーが 0 人の状態が指定時間続くと、コンテナを自動停止します。\n"
+            "SLP が応答しない間（起動中・停止処理中など）は停止しません。"
+        ),
+        color=discord.Color.blurple() if enabled else discord.Color.dark_grey(),
+    )
+    embed.add_field(name="自動停止", value="✅ 有効" if enabled else "無効", inline=True)
+    embed.add_field(name="無人時間", value=f"{settings.auto_stop_minutes} 分", inline=True)
+    embed.add_field(name="設定ファイル", value=f"`{settings_path(server.path)}`", inline=False)
+    embed.set_footer(
+        text="変更: /settings [name:<フォルダ名>] auto_stop:<有効/無効> minutes:<分>（name 省略で全サーバー）"
+    )
+    return embed
+
+
+def build_settings_all_embed(entries: Sequence[SettingsEntry]) -> discord.Embed:
+    """`/settings`（name 省略・変更なし）の全サーバー設定一覧。"""
+    has_error = any(entry.error is not None for entry in entries)
+    embed = discord.Embed(
+        title="全サーバーの設定",
+        description=(
+            "サーバーごとの自動停止設定です。`name` を省略して変更すると、"
+            "すべてのサーバーにまとめて適用できます。"
+        ),
+        color=discord.Color.orange() if has_error else discord.Color.blurple(),
+    )
+    if not entries:
+        embed.description = "サーバーが見つかりません。"
+        return embed
+    lines = [_settings_bullet(entry) for entry in entries]
+    for index, chunk in enumerate(_chunks(lines), start=1):
+        embed.add_field(
+            name="サーバー" if index == 1 else f"サーバー（続き {index}）",
+            value=chunk,
+            inline=False,
+        )
+    embed.set_footer(text="未設定のサーバーは既定値（自動停止は無効）で動作します")
+    return embed
+
+
+def build_settings_update_all_embed(
+    entries: Sequence[SettingsEntry], *, auto_stop: bool | None, minutes: int | None
+) -> discord.Embed:
+    """`/settings`（name 省略・変更あり）の一括更新結果。"""
+    changes: list[str] = []
+    if auto_stop is not None:
+        changes.append(f"自動停止 → {'✅ 有効' if auto_stop else '無効'}")
+    if minutes is not None:
+        changes.append(f"無人時間 → {minutes} 分")
+    failures = sum(1 for entry in entries if entry.error is not None)
+    embed = discord.Embed(
+        title=(
+            "全サーバーの設定を更新しました"
+            if failures == 0
+            else "全サーバーの設定を更新しました（一部失敗）"
+        ),
+        description="変更内容: " + " / ".join(changes),
+        color=discord.Color.green() if failures == 0 else discord.Color.orange(),
+    )
+    lines = [_settings_result_bullet(entry) for entry in entries]
+    for index, chunk in enumerate(_chunks(lines), start=1):
+        embed.add_field(
+            name="結果" if index == 1 else f"結果（続き {index}）", value=chunk, inline=False
+        )
+    embed.set_footer(
+        text=f"対象 {len(entries)} サーバー / 成功 {len(entries) - failures} / 失敗 {failures}"
+    )
+    return embed
 
 
 def build_scaffold_embed(server_name: str, scaffold: ScaffoldResult) -> discord.Embed:

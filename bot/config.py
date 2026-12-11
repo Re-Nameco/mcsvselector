@@ -10,6 +10,12 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from .core.server_settings import (
+    DEFAULT_AUTO_STOP_MINUTES,
+    MAX_AUTO_STOP_MINUTES,
+    MIN_AUTO_STOP_MINUTES,
+)
+
 
 class ConfigError(RuntimeError):
     """設定が不正なときに送出する。"""
@@ -93,6 +99,10 @@ class Settings:
     start_poll_interval_seconds: float = 2.0
     mc_status_host: str = "127.0.0.1"
 
+    # プレイヤー不在時の自動停止（/settings でサーバーごとに有効化する）
+    auto_stop_poll_seconds: float = 60.0
+    auto_stop_default_minutes: int = DEFAULT_AUTO_STOP_MINUTES
+
     compose_image: str = "itzg/minecraft-server:latest"
     default_type: str = "PAPER"
     default_version: str = "LATEST"
@@ -155,6 +165,8 @@ class Settings:
             start_wait_seconds=_get_float("START_WAIT_SECONDS", 120.0),
             start_poll_interval_seconds=_get_float("START_POLL_INTERVAL_SECONDS", 2.0),
             mc_status_host=_get_str("MC_STATUS_HOST") or "127.0.0.1",
+            auto_stop_poll_seconds=_get_float("AUTO_STOP_POLL_SECONDS", 60.0),
+            auto_stop_default_minutes=_get_int("AUTO_STOP_DEFAULT_MINUTES", DEFAULT_AUTO_STOP_MINUTES),
             compose_image=_get_str("COMPOSE_IMAGE") or "itzg/minecraft-server:latest",
             default_type=_get_str("DEFAULT_TYPE") or "PAPER",
             default_version=_get_str("DEFAULT_VERSION") or "LATEST",
@@ -170,4 +182,11 @@ class Settings:
             raise ConfigError("START_POLL_INTERVAL_SECONDS は正の数値で指定してください。")
         if settings.start_wait_seconds <= 0:
             raise ConfigError("START_WAIT_SECONDS は正の数値で指定してください。")
+        if settings.auto_stop_poll_seconds <= 0:
+            raise ConfigError("AUTO_STOP_POLL_SECONDS は正の数値で指定してください。")
+        if not MIN_AUTO_STOP_MINUTES <= settings.auto_stop_default_minutes <= MAX_AUTO_STOP_MINUTES:
+            raise ConfigError(
+                f"AUTO_STOP_DEFAULT_MINUTES は {MIN_AUTO_STOP_MINUTES}〜{MAX_AUTO_STOP_MINUTES} の範囲で"
+                f"指定してください: {settings.auto_stop_default_minutes}"
+            )
         return settings
