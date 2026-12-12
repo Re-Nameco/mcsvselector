@@ -98,6 +98,42 @@ def test_start_fresh_server_scaffolds_and_waits(tmp_path: Path) -> None:
     assert probe.calls[-1][1] == 25565
 
 
+def test_start_rejects_compose_without_published_ports(tmp_path: Path) -> None:
+    root = tmp_path / "servers"
+    root.mkdir()
+    make_detected(root, "Aserver", compose=True)
+    runner = FakeRunner(ps_outputs=["[]"], config_output="{}")
+    probe = FakeProbe([PingResult(online=True)])
+    manager = ServerManager(make_settings(root), runner=runner, probe=probe)
+
+    with pytest.raises(ComposeError) as excinfo:
+        asyncio.run(manager.start("Aserver"))
+
+    message = str(excinfo.value)
+    assert "公開ポート" in message
+    assert "docker-compose.yml" in message
+    assert "MC_PORT" in message
+    # 接続できないコンテナを起動しない（up を実行しない）
+    assert "up" not in runner.subcommands()
+    assert probe.calls == []
+
+
+def test_start_allows_compose_using_host_network(tmp_path: Path) -> None:
+    root = tmp_path / "servers"
+    root.mkdir()
+    make_detected(root, "Aserver", compose=True)
+    config = {"services": {"minecraft": {"network_mode": "host"}}}
+    runner = FakeRunner(ps_outputs=["[]"], config_output=json.dumps(config))
+    probe = FakeProbe([PingResult(online=True)])
+    manager = ServerManager(make_settings(root), runner=runner, probe=probe)
+
+    outcome = asyncio.run(manager.start("Aserver"))
+
+    assert outcome.already_running is False
+    assert "up" in runner.subcommands()
+    assert probe.calls[-1][1] == 25565
+
+
 def test_start_already_running_does_not_call_up(tmp_path: Path) -> None:
     root = tmp_path / "servers"
     root.mkdir()

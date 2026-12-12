@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -44,6 +46,60 @@ def make_cog(servers_dir: Path):
     return mcserver.MCServerCog(bot)
 
 
+class _FakeResponse:
+    def __init__(self) -> None:
+        self.done = False
+        self.defer_kwargs: dict | None = None
+
+    def is_done(self) -> bool:
+        return self.done
+
+    async def defer(self, **kwargs) -> None:
+        self.defer_kwargs = kwargs
+        self.done = True
+
+
+class _FakeMessage:
+    def __init__(self) -> None:
+        self.content: str | None = None
+        self.embed = None
+        self.view = None
+
+    async def edit(self, **kwargs) -> None:
+        self.content = kwargs.get("content", self.content)
+        self.embed = kwargs.get("embed", self.embed)
+        self.view = kwargs.get("view", self.view)
+
+
+class _FakeFollowup:
+    def __init__(self) -> None:
+        self.sent: list[tuple[dict, _FakeMessage]] = []
+
+    async def send(self, **kwargs) -> _FakeMessage:
+        message = _FakeMessage()
+        message.content = kwargs.get("content")
+        message.view = kwargs.get("view")
+        self.sent.append((kwargs, message))
+        return message
+
+
+class _FakeInteraction:
+    def __init__(self) -> None:
+        self.response = _FakeResponse()
+        self.followup = _FakeFollowup()
+        self.user = SimpleNamespace(id=1)
+        self.type = discord.InteractionType.application_command
+        self.edits: list[dict] = []
+        self.original_message = _FakeMessage()
+
+    async def edit_original_response(self, **kwargs) -> _FakeMessage:
+        self.edits.append(kwargs)
+        self.original_message.content = kwargs.get("content", self.original_message.content)
+        self.original_message.embed = kwargs.get("embed", self.original_message.embed)
+        self.original_message.view = kwargs.get("view", self.original_message.view)
+        return self.original_message
+
+
 def test_bot_module_imports() -> None:
     import bot.main as main_module
 
@@ -64,6 +120,115 @@ def test_cog_start_command_accepts_stop_running() -> None:
     assert parameters["name"].required is True
     assert parameters["stop_running"].required is False
     assert parameters["stop_running"].default is False
+
+
+def test_start_flow_defers_publicly(tmp_path: Path) -> None:
+    from bot.core.runtime import StartOutcome
+    from bot.core.scaffold import ScaffoldResult
+    from bot.core.status import PingResult
+
+    cog = make_cog(tmp_path)
+    server = make_server("Aserver", compose=True)
+    outcome = StartOutcome(
+        server=server,
+        scaffold=ScaffoldResult(
+            created=False,
+            compose_path=server.path / "docker-compose.yml",
+            content="",
+            port=25565,
+            template="existing",
+            data_dir=None,
+        ),
+        port=25565,
+        ping=PingResult(online=True),
+    )
+
+    async def fake_start(name: str, *, progress=None, stop_running: bool = False):
+        return outcome
+
+    cog.manager = SimpleNamespace(start=fake_start)
+    interaction = _FakeInteraction()
+
+    asyncio.run(cog._flow_start(interaction, "Aserver"))
+
+    assert interaction.response.defer_kwargs == {"ephemeral": False, "thinking": True}
+    assert interaction.original_message.embed is not None
+    assert "起動しました" in (interaction.original_message.embed.title or "")
+
+
+def test_start_flow_from_menu_uses_public_followup(tmp_path: Path) -> None:
+    from bot.core.runtime import StartOutcome
+    from bot.core.scaffold import ScaffoldResult
+    from bot.core.status import PingResult
+
+    cog = make_cog(tmp_path)
+    server = make_server("Aserver", compose=True)
+    outcome = StartOutcome(
+        server=server,
+        scaffold=ScaffoldResult(
+            created=False,
+            compose_path=server.path / "docker-compose.yml",
+            content="",
+            port=25565,
+            template="existing",
+            data_dir=None,
+        ),
+        port=25565,
+        ping=PingResult(online=True),
+    )
+
+    async def fake_start(name: str, *, progress=None, stop_running: bool = False):
+        return outcome
+
+    cog.manager = SimpleNamespace(start=fake_start)
+    interaction = _FakeInteraction()
+    interaction.type = discord.InteractionType.component
+
+    asyncio.run(cog._flow_start(interaction, "Aserver"))
+
+    # メニュー（ephemeral）は更新せず、公開 followup を送る
+    assert interaction.response.defer_kwargs == {}
+    assert len(interaction.followup.sent) == 1
+    kwargs, message = interaction.followup.sent[0]
+    assert "ephemeral" not in kwargs
+    assert message.embed is not None
+    assert "起動しました" in (message.embed.title or "")
+
+
+def test_stop_flow_defers_publicly_and_edits_original(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from bot.core.runtime import StopOutcome
+
+    cog = make_cog(tmp_path)
+    server = make_server("Aserver", compose=True)
+
+    async def fake_is_running(name: str) -> bool:
+        return True
+
+    async def fake_stop(name: str) -> StopOutcome:
+        return StopOutcome(server=server, was_running=True)
+
+    cog.manager = SimpleNamespace(is_running=fake_is_running, stop=fake_stop)
+
+    class FakeConfirmView:
+        def __init__(self, **kwargs) -> None:
+            self.value = True
+
+        async def wait(self) -> None:
+            return None
+
+    monkeypatch.setattr(mcserver, "ConfirmView", FakeConfirmView)
+    interaction = _FakeInteraction()
+
+    asyncio.run(cog._flow_stop(interaction, "Aserver"))
+
+    assert interaction.response.defer_kwargs == {"ephemeral": False, "thinking": True}
+    # 確認も結果も、defer で作られた元の公開メッセージを編集して表示する
+    assert interaction.edits[0]["content"].startswith("**Aserver** を停止しますか")
+    assert isinstance(interaction.edits[0]["view"], FakeConfirmView)
+    assert interaction.original_message.embed is not None
+    assert "停止しました" in (interaction.original_message.embed.title or "")
 
 
 def test_cog_registers_settings_command() -> None:

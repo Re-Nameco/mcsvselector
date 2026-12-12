@@ -172,14 +172,15 @@ display_name: "建築サーバー"   # Discord の一覧表示名
 ## コマンド
 
 `/mcserver` グループ配下の操作コマンドと、サーバー設定用の `/settings`（`name` 省略で全サーバー）があります。
-応答は既定で実行者だけに見える ephemeral メッセージです。
+`/mcserver start` と `/mcserver stop` の応答（停止確認を含む）はチャンネル全員に表示されます。
+それ以外の一覧・状態・設定・init の応答は、実行者だけに見える ephemeral メッセージです。
 
 | コマンド | 説明 | 補足 |
 | --- | --- | --- |
 | `/mcserver menu` | サーバー選択メニュー（ページング・起動/停止/状態ボタン） | 25 件/ページ |
 | `/mcserver list` | 検知されたサーバー一覧 | compose の有無・生成予定を表示 |
-| `/mcserver start name:<名前> [stop_running:<true/false>]` | 起動（無ければフォルダ/compose を生成） | `stop_running:true` で起動前に他の稼働中サーバーを停止。完了まで SLP をポーリング |
-| `/mcserver stop name:<名前>` | 停止 | 確認ボタンあり |
+| `/mcserver start name:<名前> [stop_running:<true/false>]` | 起動（無ければフォルダ/compose を生成） | `stop_running:true` で起動前に他の稼働中サーバーを停止。完了まで SLP をポーリング。応答は全員に表示 |
+| `/mcserver stop name:<名前>` | 停止 | 確認ボタンあり。確認・結果は全員に表示 |
 | `/mcserver status [name:<名前>]` | 状態表示。省略時は全サーバー | コンテナ状態＋SLP（バージョン/MOTD/人数/応答） |
 | `/mcserver init name:<名前>` | compose を生成して内容を確認（起動しない） | 既存 compose は表示のみ |
 | `/settings [name:<名前>] [auto_stop:<有効/無効>] [minutes:<分>]` | サーバー設定を表示・変更 | `name` 省略時は全サーバー。変更オプションを省略すると表示のみ |
@@ -500,6 +501,36 @@ sudo -u mcbot ls -la /opt/mcsvselector/Servers/UndertaleArena
 sudo -u mcbot grep -E '^SERVERS_DIR=' /opt/mcsvselector/.env
 sudo journalctl -u mcbot -n 50 --no-pager
 ```
+
+### `docker ps` の PORTS が空 / 2 つ目のサーバーに接続できない
+
+コンテナが `Up` でも、`docker ps` の PORTS が空（`0.0.0.0:25566->25565/tcp` のような表示が無い）場合、
+compose にホスト側の `ports` が設定されていません。この状態ではコンテナ内で Minecraft が起動しても、
+ホストの IP:ポートへ接続できません。
+
+Bot は `/mcserver start` の前に `docker compose config` を確認し、公開ポートが無ければ `up` を実行せず、
+対象ファイルと修正例を含むエラーを返します（`network_mode: host` の compose は対象外）。
+
+```bash
+cd /srv/minecraft/servers/takaoni
+sudo -u mcbot cat docker-compose.yml
+sudo -u mcbot cat .env
+sudo -u mcbot docker compose config --format json | grep -A8 '"ports"'
+```
+
+`docker-compose.yml` の対象サービスに、ホスト側とコンテナ側の対応を追加します。
+
+```yaml
+    ports:
+      - "${MC_PORT:-25565}:25565"
+```
+
+- ホスト側（左）は他のサーバーと重ならない番号にします。`.env` の `MC_PORT` を使う場合は
+  `MC_PORT=25566` のように設定してください
+- コンテナ側（右）は `server.properties` の `server-port` に合わせます（既定は `25565`）
+- 既に生成済みの compose を作り直す場合は、`docker-compose.yml` と `.env` を削除して
+  `/mcserver init <名前>` を実行します（`data/` は残ります）
+- 修正後は `sudo -u mcbot docker compose up -d --force-recreate` で既存コンテナへ反映できます
 
 ### 起動したのに「まだ応答なし」
 

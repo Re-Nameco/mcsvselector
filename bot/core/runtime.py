@@ -12,9 +12,11 @@ from .compose import (
     CommandRunner,
     ComposeClient,
     ComposeError,
+    config_uses_host_network,
     is_running_container,
     parse_container_published_ports,
     parse_container_target_ports,
+    parse_published_ports,
 )
 from .discovery import SERVER_NAME_PATTERN, DetectedServer, discover_servers, find_server
 from .locks import LockRegistry
@@ -207,6 +209,37 @@ class ServerManager:
         except ComposeError:
             return set()
 
+    async def _require_published_port(
+        self, server: DetectedServer, client: ComposeClient
+    ) -> None:
+        """compose にホスト公開ポートがあることを起動前に確認する。
+
+        既存 compose に `ports` が無いまま `up` すると、コンテナ自体は起動しても
+        ホストから接続できない（`docker ps` の PORTS が空になる）。起動後に気付くより、
+        対象ファイルと修正例を添えて事前に止める。
+        """
+        config = await client.compose_config()
+        if parse_published_ports(config) or config_uses_host_network(config):
+            return
+
+        compose_path = server.compose_file or (server.path / "docker-compose.yml")
+        declared = resolve_declared_port(server)
+        fallback = declared or self.settings.port_range_start
+        container_port = read_server_properties_port(server.path) or 25565
+        raise ComposeError(
+            f"`{server.name}` の compose に公開ポート（ports）がありません。"
+            "このまま起動すると、コンテナは起動してもホストから接続できません。\n"
+            f"対象: `{compose_path}`\n"
+            "compose の対象サービスに次のような ports を追加してください:\n"
+            "```yaml\n"
+            "ports:\n"
+            f"  - \"${{MC_PORT:-{fallback}}}:{container_port}\"\n"
+            "```\n"
+            "`network_mode: host` を使う構成なら ports は不要です。"
+            f"compose を作り直してよければ `{compose_path.name}` と `.env` を削除し、"
+            f"`/mcserver init {server.name}` を実行してください（データは残ります）。"
+        )
+
     async def _expected_host_ports(
         self, server: DetectedServer, *, fallback: int | None
     ) -> set[int]:
@@ -343,13 +376,15 @@ class ServerManager:
         if preparation.scaffold.created and progress is not None:
             await progress(f"compose を自動生成しました（ポート {preparation.port}）")
 
+        client = self.client(preparation.server)
+        await self._require_published_port(preparation.server, client)
+
         stopped_servers: tuple[str, ...] = ()
         if stop_running:
             stopped_servers = await self._stop_running_servers(
                 preparation.server, progress=progress
             )
 
-        client = self.client(preparation.server)
         containers = await self._containers(client)
         if any(is_running_container(container) for container in containers):
             port = self._pick_port(containers, fallback=preparation.port)

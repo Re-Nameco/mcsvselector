@@ -13,6 +13,7 @@ from bot.core.compose import (
     ComposeClient,
     ComposeError,
     compose_version,
+    config_uses_host_network,
     is_running_container,
     parse_container_published_ports,
     parse_container_target_ports,
@@ -189,6 +190,22 @@ def test_published_ports(tmp_path: Path) -> None:
     server = make_detected(tmp_path, "Aserver", compose=True)
     client = ComposeClient(server, runner=FakeRunner(config_output=json.dumps(config)))
     assert asyncio.run(client.published_ports()) == {25570, 25571}
+
+
+def test_config_uses_host_network() -> None:
+    assert config_uses_host_network({"services": {"minecraft": {"network_mode": "host"}}}) is True
+    assert config_uses_host_network({"services": {"minecraft": {"network_mode": "HOST"}}}) is True
+    assert config_uses_host_network({"services": {"minecraft": {"network_mode": "bridge"}}}) is False
+    assert config_uses_host_network({"services": {"minecraft": {}}}) is False
+    assert config_uses_host_network({}) is False
+
+
+def test_compose_config_invalid_json_raises(tmp_path: Path) -> None:
+    server = make_detected(tmp_path, "Aserver", compose=True)
+    client = ComposeClient(server, runner=FakeRunner(config_output="not-json"))
+
+    with pytest.raises(ComposeError):
+        asyncio.run(client.compose_config())
 
 
 def test_running_ports_from_ps_publishers(tmp_path: Path) -> None:

@@ -192,6 +192,23 @@ def parse_published_ports(config: dict) -> set[int]:
     return ports
 
 
+def config_uses_host_network(config: dict) -> bool:
+    """compose 定義のいずれかのサービスがホストネットワークを使っているか。
+
+    `network_mode: host` の場合は `ports` が無くてもホストから直接接続できるため、
+    公開ポート必須のチェックから除外する。
+    """
+    services = config.get("services") if isinstance(config, dict) else None
+    if not isinstance(services, dict):
+        return False
+    for service in services.values():
+        if not isinstance(service, dict):
+            continue
+        if str(service.get("network_mode") or "").strip().lower() == "host":
+            return True
+    return False
+
+
 def parse_container_published_ports(containers: list[dict]) -> set[int]:
     """`docker compose ps --format json` の `Publishers` から実際の公開ポートを集める。
 
@@ -315,13 +332,21 @@ class ComposeClient:
         """稼働中コンテナの実際の公開ポート（`docker compose ps` の Publishers）。"""
         return parse_container_published_ports(await self.containers())
 
-    async def published_ports(self) -> set[int]:
+    async def compose_config(self) -> dict:
+        """`docker compose config --format json` の内容を返す。
+
+        JSON を解釈できない場合は「公開ポートが無い」と誤判定しないよう、
+        空の設定ではなくエラーとして扱う。
+        """
         result = await self._run("config", "--format", "json", timeout=DEFAULT_QUERY_TIMEOUT)
         text = (result.stdout or "").strip()
         if not text:
-            return set()
+            return {}
         try:
             config = json.loads(text)
-        except json.JSONDecodeError:
-            return set()
-        return parse_published_ports(config)
+        except json.JSONDecodeError as exc:
+            raise ComposeError("docker compose config の JSON を解釈できません") from exc
+        return config if isinstance(config, dict) else {}
+
+    async def published_ports(self) -> set[int]:
+        return parse_published_ports(await self.compose_config())

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
 import discord
@@ -157,7 +158,14 @@ class MCServerCog(commands.Cog):
             return f"{exc}\n```\n{detail}\n```"
         return str(exc) or exc.__class__.__name__
 
-    def _progress(self, interaction: discord.Interaction, name: str):
+    @staticmethod
+    async def _defer_public(interaction: discord.Interaction) -> None:
+        """スラッシュコマンドを公開の「Bot is thinking...」状態にする。"""
+        await interaction.response.defer(ephemeral=False, thinking=True)
+
+    def _progress(
+        self, interaction: discord.Interaction, name: str
+    ) -> Callable[[str], Awaitable[None]]:
         async def progress(message: str) -> None:
             try:
                 await interaction.edit_original_response(content=f"⏳ **{name}** — {message}")
@@ -165,6 +173,37 @@ class MCServerCog(commands.Cog):
                 LOG.debug("進捗メッセージの更新に失敗しました", exc_info=True)
 
         return progress
+
+    @staticmethod
+    def _progress_for_message(
+        message: discord.WebhookMessage, name: str
+    ) -> Callable[[str], Awaitable[None]]:
+        """メニューから実行したとき用。公開 followup メッセージを進捗表示に使う。"""
+
+        async def progress(text: str) -> None:
+            try:
+                await message.edit(content=f"⏳ **{name}** — {text}")
+            except discord.HTTPException:
+                LOG.debug("進捗メッセージの更新に失敗しました", exc_info=True)
+
+        return progress
+
+    @staticmethod
+    async def _send_flow_message(
+        interaction: discord.Interaction,
+        *,
+        component: bool,
+        content: str,
+        view: discord.ui.View | None = None,
+    ) -> discord.WebhookMessage | discord.InteractionMessage:
+        """start/stop の公開メッセージを送る（または元メッセージを編集する）。
+
+        スラッシュコマンドは defer した元の応答を編集する。メニューのボタンは
+        元のメッセージが ephemeral なので、公開 followup を新しく送る。
+        """
+        if component:
+            return await interaction.followup.send(content=content, view=view, wait=True)
+        return await interaction.edit_original_response(content=content, view=view)
 
     # ---- フロー --------------------------------------------------------
     async def _flow_start(
@@ -174,36 +213,70 @@ class MCServerCog(commands.Cog):
         *,
         stop_running: bool = False,
     ) -> None:
-        await interaction.response.defer(ephemeral=True, thinking=True)
+        # 起動結果はサーバーを利用する全員が把握できるよう、公開メッセージで返す
+        component = interaction.type is not discord.InteractionType.application_command
+        message: discord.WebhookMessage | None = None
+        if component:
+            # メニュー本体は ephemeral なので、公開 followup を進捗表示に使う
+            await interaction.response.defer()
+            message = await interaction.followup.send(
+                content=f"⏳ **{name}** — 起動準備中…", wait=True
+            )
+            progress = self._progress_for_message(message, name)
+        else:
+            await self._defer_public(interaction)
+            progress = self._progress(interaction, name)
+
         try:
             outcome = await self.manager.start(
                 name,
-                progress=self._progress(interaction, name),
+                progress=progress,
                 stop_running=stop_running,
             )
         except HANDLED_ERRORS as exc:
             LOG.info("起動に失敗しました: %s (%s)", name, exc)
-            await interaction.edit_original_response(content=f"❌ **{name}**: {self._error_text(exc)}")
+            content = f"❌ **{name}**: {self._error_text(exc)}"
+            if message is None:
+                await interaction.edit_original_response(content=content)
+            else:
+                await message.edit(content=content)
             return
-        await interaction.edit_original_response(content="", embed=build_start_embed(outcome))
+        embed = build_start_embed(outcome)
+        if message is None:
+            await interaction.edit_original_response(content="", embed=embed)
+        else:
+            await message.edit(content="", embed=embed)
 
     async def _flow_stop(self, interaction: discord.Interaction, name: str) -> None:
-        await interaction.response.defer(ephemeral=True, thinking=True)
+        # 停止結果（および確認）も全員に見えるようにする
+        component = interaction.type is not discord.InteractionType.application_command
+        if component:
+            await interaction.response.defer()
+        else:
+            await self._defer_public(interaction)
         try:
             running = await self.manager.is_running(name)
         except HANDLED_ERRORS as exc:
-            await interaction.edit_original_response(content=f"❌ **{name}**: {self._error_text(exc)}")
+            await self._send_flow_message(
+                interaction,
+                component=component,
+                content=f"❌ **{name}**: {self._error_text(exc)}",
+            )
             return
         if not running:
-            await interaction.edit_original_response(content=f"ℹ️ **{name}** は起動していません。")
+            await self._send_flow_message(
+                interaction,
+                component=component,
+                content=f"ℹ️ **{name}** は起動していません。",
+            )
             return
 
         view = ConfirmView(author_id=interaction.user.id, confirm_label="停止する")
-        message = await interaction.followup.send(
-            f"**{name}** を停止しますか？（ゲーム内のプレイヤーは切断されます）",
+        message = await self._send_flow_message(
+            interaction,
+            component=component,
+            content=f"**{name}** を停止しますか？（ゲーム内のプレイヤーは切断されます）",
             view=view,
-            ephemeral=True,
-            wait=True,
         )
         await view.wait()
         if view.value is not True:

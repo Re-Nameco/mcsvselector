@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -10,6 +11,11 @@ from bot.core.discovery import DetectedServer
 from bot.core.status import PingResult
 
 _SUBCOMMANDS = ("version", "config", "ps", "up", "stop")
+
+# 既存 compose のテストでも「公開ポートあり」を既定にする（実運用の compose と同じ）。
+DEFAULT_CONFIG = json.dumps(
+    {"services": {"minecraft": {"ports": [{"published": "25565", "target": 25565}]}}}
+)
 
 
 def subcommand_of(args: Sequence[str]) -> str | None:
@@ -26,7 +32,7 @@ class FakeRunner:
         self,
         *,
         ps_outputs: list[str] | None = None,
-        config_output: str = "{}",
+        config_output: str = DEFAULT_CONFIG,
         up_result: CommandResult | None = None,
         stop_result: CommandResult | None = None,
         version_ok: bool = True,
