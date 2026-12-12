@@ -463,7 +463,7 @@ class ServerManager:
     async def _stop_running_servers(
         self, target: DetectedServer, *, progress: ProgressCallback | None
     ) -> tuple[str, ...]:
-        """起動対象以外で稼働中のサーバーをすべて停止する。
+        """起動対象以外で稼働中のサーバーをすべて停止し、コンテナを削除する。
 
         `docker compose up` の前に呼ぶ。停止できなかった場合は、起動対象の
         ポートが空かない可能性があるため、起動を中止して例外を返す。
@@ -487,7 +487,7 @@ class ServerManager:
             if not running:
                 continue
             if progress is not None:
-                await progress(f"起動中の {other.name} を停止しています…")
+                await progress(f"起動中の {other.name} を停止してコンテナを削除しています…")
             try:
                 outcome = await self.stop(other.name)
             except ServerBusyError as exc:
@@ -504,7 +504,7 @@ class ServerManager:
             if outcome.was_running:
                 stopped.append(other.name)
                 if progress is not None:
-                    await progress(f"起動中の {other.name} を停止しました")
+                    await progress(f"起動中の {other.name} を停止してコンテナを削除しました")
 
         return tuple(stopped)
 
@@ -522,6 +522,7 @@ class ServerManager:
         return min(ports) if ports else fallback
 
     async def stop(self, name: str) -> StopOutcome:
+        """サーバーを停止し、コンテナを削除する（データは保持する）。"""
         lock = self.locks.get(name)
         if lock.locked():
             raise ServerBusyError(f"{name} は他の操作を実行中です。しばらく待ってから再実行してください。")
@@ -530,10 +531,11 @@ class ServerManager:
             if server.compose_file is None:
                 return StopOutcome(server=server, was_running=False)
             client = self.client(server)
-            if not await client.is_running():
-                return StopOutcome(server=server, was_running=False)
-            await client.stop()
-            return StopOutcome(server=server, was_running=True)
+            was_running = await client.is_running()
+            # 停止だけでなく削除まで行い、次回起動時に新しいコンテナを作る。
+            # `docker compose down` は `-v` を付けない限りデータ用ボリュームを削除しない。
+            await client.down()
+            return StopOutcome(server=server, was_running=was_running)
 
     async def status(self, name: str) -> ServerStatus:
         server = self.get(name)

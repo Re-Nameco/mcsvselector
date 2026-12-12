@@ -11,7 +11,7 @@ Discord のスラッシュコマンドから、Ubuntu LAN サーバー上の Min
 
 ```
 Discord ──(slash command)──▶ Bot (Python / systemd)
-                                  │ docker compose up -d / stop / ps
+                                  │ docker compose up -d / down / ps
                                   ▼
                      SERVERS_DIR/  (例: /srv/minecraft/servers)
                        ├── Aserver/  ← compose 自動生成
@@ -179,8 +179,8 @@ display_name: "建築サーバー"   # Discord の一覧表示名
 | --- | --- | --- |
 | `/mcserver menu` | サーバー選択メニュー（ページング・起動/停止/状態ボタン） | 25 件/ページ |
 | `/mcserver list` | 検知されたサーバー一覧 | compose の有無・生成予定を表示 |
-| `/mcserver start name:<名前> [stop_running:<true/false>]` | 起動（無ければフォルダ/compose を生成） | `stop_running:true` で起動前に他の稼働中サーバーを停止。完了まで SLP をポーリング。応答は全員に表示 |
-| `/mcserver stop name:<名前>` | 停止 | 確認ボタンあり。確認・結果は全員に表示 |
+| `/mcserver start name:<名前> [stop_running:<true/false>]` | 起動（無ければフォルダ/compose を生成） | `stop_running:true` で起動前に他の稼働中サーバーを停止（コンテナ削除）。完了まで SLP をポーリング。応答は全員に表示 |
+| `/mcserver stop name:<名前>` | 停止してコンテナを削除 | 確認ボタンあり。確認・結果は全員に表示 |
 | `/mcserver status [name:<名前>]` | 状態表示。省略時は全サーバー | コンテナ状態＋SLP（バージョン/MOTD/人数/応答） |
 | `/mcserver init name:<名前>` | compose を生成して内容を確認（起動しない） | 既存 compose は表示のみ |
 | `/settings [name:<名前>] [auto_stop:<有効/無効>] [minutes:<分>]` | サーバー設定を表示・変更 | `name` 省略時は全サーバー。変更オプションを省略すると表示のみ |
@@ -191,10 +191,15 @@ display_name: "建築サーバー"   # Discord の一覧表示名
 Bot が管理している稼働中サーバーをすべて停止してから起動します。停止に失敗した場合は、
 対象サーバーの起動を中止してエラーを表示します（停止したサーバー名は結果にも表示されます）。
 
+`/mcserver stop`（および自動停止・`stop_running` による停止）は `docker compose down` を使い、
+コンテナとネットワークを削除します。次回起動時は新しいコンテナが作成されます。
+起動していないサーバーでも、停止済みコンテナが残っていれば削除します。
+`down` に `-v` は付けないため、`data/` や named volume のサーバーデータは削除されません。
+
 ### プレイヤー不在時の自動停止（`/settings`）
 
 `/settings` で有効にすると、SLP でプレイヤー 0 人を観測してから指定時間（既定 10 分）が過ぎた時点で、
-そのサーバーを自動停止します。`name` を省略すると、すべてのサーバーが対象になります。
+そのサーバーを自動停止します（コンテナも削除）。`name` を省略すると、すべてのサーバーが対象になります。
 
 ```text
 /settings auto_stop:True minutes:10           # 全サーバーで有効化（10 分）
@@ -316,7 +321,7 @@ py -m venv .venv
   2. `/mcserver list` で「compose 自動生成（新規構築）」と出ること
   3. `/mcserver init フォルダ名` で compose 生成内容を確認
   4. `/mcserver start フォルダ名` → `docker compose ps` で running、`/mcserver status` で SLP 応答を確認
-  5. `/mcserver stop フォルダ名` → 停止を確認
+  5. `/mcserver stop フォルダ名` → 停止を確認し、`docker ps -a` からコンテナが消えていること（`data/` は残る）を確認
 
 ## テスト構成
 

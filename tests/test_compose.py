@@ -69,6 +69,31 @@ def test_up_runs_docker_compose_up(tmp_path: Path) -> None:
     assert runner.timeouts[0] == pytest.approx(900.0)
 
 
+def test_down_runs_docker_compose_down(tmp_path: Path) -> None:
+    server = make_detected(tmp_path, "Aserver", compose=True)
+    runner = FakeRunner()
+    client = ComposeClient(server, runner=runner)
+
+    asyncio.run(client.down())
+
+    call = runner.calls[0]
+    assert call[-2:] == ["down", "--remove-orphans"]
+    assert runner.cwds[0] == server.path
+    assert runner.timeouts[0] == pytest.approx(180.0)
+
+
+def test_down_failure_raises_compose_error(tmp_path: Path) -> None:
+    server = make_detected(tmp_path, "Aserver", compose=True)
+    runner = FakeRunner(down_result=CommandResult(1, "", "down failed"))
+    client = ComposeClient(server, runner=runner)
+
+    with pytest.raises(ComposeError) as excinfo:
+        asyncio.run(client.down())
+
+    assert "down" in str(excinfo.value)
+    assert "down failed" in excinfo.value.detail
+
+
 def test_up_failure_raises_compose_error(tmp_path: Path) -> None:
     server = make_detected(tmp_path, "Aserver", compose=True)
     runner = FakeRunner(up_result=CommandResult(1, "", "Error response from daemon: boom"))

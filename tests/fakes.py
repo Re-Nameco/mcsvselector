@@ -10,7 +10,7 @@ from bot.core.compose import CommandResult
 from bot.core.discovery import DetectedServer
 from bot.core.status import PingResult
 
-_SUBCOMMANDS = ("version", "config", "ps", "up", "stop")
+_SUBCOMMANDS = ("version", "config", "ps", "up", "down")
 
 # 既存 compose のテストでも「公開ポートあり」を既定にする（実運用の compose と同じ）。
 DEFAULT_CONFIG = json.dumps(
@@ -34,13 +34,13 @@ class FakeRunner:
         ps_outputs: list[str] | None = None,
         config_output: str = DEFAULT_CONFIG,
         up_result: CommandResult | None = None,
-        stop_result: CommandResult | None = None,
+        down_result: CommandResult | None = None,
         version_ok: bool = True,
     ) -> None:
         self.ps_outputs = list(ps_outputs or ["[]"])
         self.config_output = config_output
         self.up_result = up_result or CommandResult(0, "", "")
-        self.stop_result = stop_result or CommandResult(0, "", "")
+        self.down_result = down_result or CommandResult(0, "", "")
         self.version_ok = version_ok
         self.calls: list[list[str]] = []
         self.timeouts: list[float | None] = []
@@ -65,8 +65,8 @@ class FakeRunner:
             return CommandResult(0, self.config_output, "")
         if command == "up":
             return self.up_result
-        if command == "stop":
-            return self.stop_result
+        if command == "down":
+            return self.down_result
         return CommandResult(0, "", "")
 
     def subcommands(self) -> list[str | None]:

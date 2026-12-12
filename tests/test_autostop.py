@@ -85,19 +85,19 @@ def test_stops_after_threshold_and_resets(tmp_path: Path) -> None:
 
     clock.now += 9 * 60
     assert asyncio.run(monitor.tick()) == []
-    assert "stop" not in runner.subcommands()
+    assert "down" not in runner.subcommands()
 
     clock.now += 60
     outcomes = asyncio.run(monitor.tick())
     assert [outcome.server_name for outcome in outcomes] == [server.name]
     assert outcomes[0].minutes == 10
     assert outcomes[0].players_online == 0
-    assert runner.subcommands().count("stop") == 1
+    assert runner.subcommands().count("down") == 1
     assert monitor.idle_minutes(server.name) is None
 
     # 停止直後に再度 tick しても、カウントは最初からやり直しになる
     assert asyncio.run(monitor.tick()) == []
-    assert runner.subcommands().count("stop") == 1
+    assert runner.subcommands().count("down") == 1
 
 
 def test_players_present_resets_countdown(tmp_path: Path) -> None:
@@ -123,12 +123,12 @@ def test_players_present_resets_countdown(tmp_path: Path) -> None:
 
     clock.now += 10 * 60 - 1
     assert asyncio.run(monitor.tick()) == []
-    assert "stop" not in runner.subcommands()
+    assert "down" not in runner.subcommands()
 
     clock.now += 1
     outcomes = asyncio.run(monitor.tick())
     assert [outcome.server_name for outcome in outcomes] == [server.name]
-    assert runner.subcommands().count("stop") == 1
+    assert runner.subcommands().count("down") == 1
 
 
 def test_offline_server_is_not_stopped(tmp_path: Path) -> None:
@@ -147,7 +147,7 @@ def test_offline_server_is_not_stopped(tmp_path: Path) -> None:
     asyncio.run(monitor.tick())
     clock.now += 120 * 60
     assert asyncio.run(monitor.tick()) == []
-    assert "stop" not in runner.subcommands()
+    assert "down" not in runner.subcommands()
 
 
 def test_unknown_player_count_is_not_stopped(tmp_path: Path) -> None:
@@ -166,7 +166,7 @@ def test_unknown_player_count_is_not_stopped(tmp_path: Path) -> None:
     asyncio.run(monitor.tick())
     clock.now += 120 * 60
     assert asyncio.run(monitor.tick()) == []
-    assert "stop" not in runner.subcommands()
+    assert "down" not in runner.subcommands()
 
 
 def test_stopped_container_is_ignored(tmp_path: Path) -> None:
@@ -181,7 +181,7 @@ def test_stopped_container_is_ignored(tmp_path: Path) -> None:
     asyncio.run(monitor.tick())
     clock.now += 120 * 60
     assert asyncio.run(monitor.tick()) == []
-    assert "stop" not in runner.subcommands()
+    assert "down" not in runner.subcommands()
 
 def test_broken_settings_file_is_skipped(tmp_path: Path) -> None:
     root = tmp_path / "servers"
@@ -195,7 +195,7 @@ def test_broken_settings_file_is_skipped(tmp_path: Path) -> None:
 
     assert asyncio.run(monitor.tick()) == []
     assert probe.calls == []
-    assert "stop" not in runner.subcommands()
+    assert "down" not in runner.subcommands()
 
 
 def test_busy_server_is_retried_on_next_tick(tmp_path: Path) -> None:
@@ -216,7 +216,7 @@ def test_busy_server_is_retried_on_next_tick(tmp_path: Path) -> None:
             return await monitor.tick()
 
     assert asyncio.run(busy_tick()) == []
-    assert "stop" not in runner.subcommands()
+    assert "down" not in runner.subcommands()
 
     outcomes = asyncio.run(monitor.tick())
     assert [outcome.server_name for outcome in outcomes] == [server.name]
@@ -236,5 +236,5 @@ def test_default_minutes_applies_when_file_omits_it(tmp_path: Path) -> None:
 
     outcomes = asyncio.run(monitor.tick())
     assert [outcome.minutes for outcome in outcomes] == [5]
-    assert runner.subcommands().count("stop") == 1
+    assert runner.subcommands().count("down") == 1
 

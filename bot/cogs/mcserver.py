@@ -264,10 +264,24 @@ class MCServerCog(commands.Cog):
             )
             return
         if not running:
+            # 停止済みのコンテナが残っている場合に備え、ここでも down を実行する
+            try:
+                await self.manager.stop(name)
+            except HANDLED_ERRORS as exc:
+                LOG.info("停止済みコンテナの削除に失敗しました: %s (%s)", name, exc)
+                await self._send_flow_message(
+                    interaction,
+                    component=component,
+                    content=f"❌ **{name}**: {self._error_text(exc)}",
+                )
+                return
             await self._send_flow_message(
                 interaction,
                 component=component,
-                content=f"ℹ️ **{name}** は起動していません。",
+                content=(
+                    f"ℹ️ **{name}** は起動していません。"
+                    "（停止済みのコンテナがある場合は削除しました）"
+                ),
             )
             return
 
@@ -275,7 +289,10 @@ class MCServerCog(commands.Cog):
         message = await self._send_flow_message(
             interaction,
             component=component,
-            content=f"**{name}** を停止しますか？（ゲーム内のプレイヤーは切断されます）",
+            content=(
+                f"**{name}** を停止してコンテナを削除しますか？"
+                "（ゲーム内のプレイヤーは切断されます。サーバーデータは残ります）"
+            ),
             view=view,
         )
         await view.wait()
@@ -330,7 +347,10 @@ class MCServerCog(commands.Cog):
     @group.command(name="start", description="指定したサーバーを起動します")
     @app_commands.describe(
         name="起動するサーバーのフォルダ名",
-        stop_running="起動前に、現在動いている他のサーバーをすべて停止する（既定: 停止しない）",
+        stop_running=(
+            "起動前に、現在動いている他のサーバーをすべて停止してコンテナを削除する"
+            "（既定: 停止しない）"
+        ),
     )
     @app_commands.autocomplete(name=_name_autocomplete)
     @app_commands.checks.dynamic_cooldown(_cooldown_rate)
@@ -344,8 +364,11 @@ class MCServerCog(commands.Cog):
             return
         await self._flow_start(interaction, name, stop_running=stop_running)
 
-    @group.command(name="stop", description="指定したサーバーを停止します（確認あり）")
-    @app_commands.describe(name="停止するサーバーのフォルダ名")
+    @group.command(
+        name="stop",
+        description="指定したサーバーを停止してコンテナを削除します（確認あり）",
+    )
+    @app_commands.describe(name="停止してコンテナを削除するサーバーのフォルダ名")
     @app_commands.autocomplete(name=_name_autocomplete)
     @app_commands.checks.dynamic_cooldown(_cooldown_rate)
     async def stop(self, interaction: discord.Interaction, name: str) -> None:

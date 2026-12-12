@@ -225,10 +225,38 @@ def test_stop_flow_defers_publicly_and_edits_original(
 
     assert interaction.response.defer_kwargs == {"ephemeral": False, "thinking": True}
     # 確認も結果も、defer で作られた元の公開メッセージを編集して表示する
-    assert interaction.edits[0]["content"].startswith("**Aserver** を停止しますか")
+    assert interaction.edits[0]["content"].startswith("**Aserver** を停止してコンテナを削除しますか")
     assert isinstance(interaction.edits[0]["view"], FakeConfirmView)
     assert interaction.original_message.embed is not None
     assert "停止しました" in (interaction.original_message.embed.title or "")
+    assert "削除" in (interaction.original_message.embed.description or "")
+
+
+def test_stop_flow_when_not_running_cleans_up_stopped_container(tmp_path: Path) -> None:
+    from bot.core.runtime import StopOutcome
+
+    cog = make_cog(tmp_path)
+    server = make_server("Aserver", compose=True)
+    stopped: list[str] = []
+
+    async def fake_is_running(name: str) -> bool:
+        return False
+
+    async def fake_stop(name: str) -> StopOutcome:
+        stopped.append(name)
+        return StopOutcome(server=server, was_running=False)
+
+    cog.manager = SimpleNamespace(is_running=fake_is_running, stop=fake_stop)
+    interaction = _FakeInteraction()
+
+    asyncio.run(cog._flow_stop(interaction, "Aserver"))
+
+    # 起動していなくても、停止済みコンテナの削除のために stop（down）を呼ぶ
+    assert stopped == ["Aserver"]
+    assert interaction.response.defer_kwargs == {"ephemeral": False, "thinking": True}
+    assert interaction.original_message.content is not None
+    assert "起動していません" in interaction.original_message.content
+    assert "削除" in interaction.original_message.content
 
 
 def test_cog_registers_settings_command() -> None:

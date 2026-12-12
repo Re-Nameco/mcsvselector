@@ -199,6 +199,7 @@ def build_stop_embed(outcome: StopOutcome) -> discord.Embed:
     if outcome.was_running:
         return discord.Embed(
             title=f"{outcome.server.name} を停止しました",
+            description="コンテナは削除しました（サーバーデータは保持されています）。",
             color=discord.Color.orange(),
         )
     return discord.Embed(

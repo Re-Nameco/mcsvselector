@@ -173,7 +173,7 @@ def test_start_stop_running_stops_other_running_server(tmp_path: Path) -> None:
     assert outcome.stopped_servers == ("Aserver",)
     assert outcome.already_running is False
     assert outcome.port == 25566
-    assert "stop" in runner.subcommands()
+    assert "down" in runner.subcommands()
     assert "up" in runner.subcommands()
     assert any("Aserver" in message and "停止" in message for message in progress)
 
@@ -196,7 +196,7 @@ def test_start_without_stop_running_keeps_other_running_server(tmp_path: Path) -
 
     assert outcome.stopped_servers == ()
     assert outcome.port == 25566
-    assert "stop" not in runner.subcommands()
+    assert "down" not in runner.subcommands()
     assert "up" in runner.subcommands()
     assert probe.calls[-1][1] == 25566
 
@@ -217,7 +217,7 @@ def test_start_stop_running_stops_others_when_target_already_running(tmp_path: P
     assert outcome.already_running is True
     assert outcome.stopped_servers == ("Aserver",)
     assert outcome.port == 20099
-    assert "stop" in runner.subcommands()
+    assert "down" in runner.subcommands()
     assert "up" not in runner.subcommands()
 
 
@@ -228,7 +228,7 @@ def test_start_stop_running_aborts_when_stop_fails(tmp_path: Path) -> None:
     make_detected(root, "Bserver", compose=True)
     runner = FakeRunner(
         ps_outputs=[RUNNING_PS],
-        stop_result=CommandResult(1, "", "stop failed"),
+        down_result=CommandResult(1, "", "down failed"),
     )
     manager = ServerManager(make_settings(root), runner=runner, probe=FakeProbe())
 
@@ -304,7 +304,7 @@ def test_stop_returns_not_running_when_compose_absent(tmp_path: Path) -> None:
     assert outcome.was_running is False
 
 
-def test_stop_running_server_calls_compose_stop(tmp_path: Path) -> None:
+def test_stop_running_server_calls_compose_down(tmp_path: Path) -> None:
     root = tmp_path / "servers"
     root.mkdir()
     make_detected(root, "Aserver", compose=True)
@@ -314,7 +314,8 @@ def test_stop_running_server_calls_compose_stop(tmp_path: Path) -> None:
     outcome = asyncio.run(manager.stop("Aserver"))
 
     assert outcome.was_running is True
-    assert "stop" in runner.subcommands()
+    assert "down" in runner.subcommands()
+    assert "stop" not in runner.subcommands()
 
 
 def test_is_running_propagates_docker_errors(tmp_path: Path) -> None:
@@ -327,7 +328,7 @@ def test_is_running_propagates_docker_errors(tmp_path: Path) -> None:
         asyncio.run(manager.is_running("Aserver"))
 
 
-def test_stop_when_already_stopped_does_not_call_stop(tmp_path: Path) -> None:
+def test_stop_when_already_stopped_still_removes_container(tmp_path: Path) -> None:
     root = tmp_path / "servers"
     root.mkdir()
     make_detected(root, "Aserver", compose=True)
@@ -337,7 +338,8 @@ def test_stop_when_already_stopped_does_not_call_stop(tmp_path: Path) -> None:
     outcome = asyncio.run(manager.stop("Aserver"))
 
     assert outcome.was_running is False
-    assert "stop" not in runner.subcommands()
+    # 停止済みでも、残っているコンテナを削除する
+    assert "down" in runner.subcommands()
 
 
 def test_init_only_generates_compose(tmp_path: Path) -> None:

@@ -18,7 +18,7 @@ from typing import Protocol
 from .discovery import DetectedServer
 
 DEFAULT_UP_TIMEOUT = 900.0
-DEFAULT_STOP_TIMEOUT = 180.0
+DEFAULT_DOWN_TIMEOUT = 180.0
 DEFAULT_QUERY_TIMEOUT = 60.0
 DEFAULT_VERSION_TIMEOUT = 30.0
 
@@ -318,8 +318,9 @@ class ComposeClient:
     async def up(self) -> CommandResult:
         return await self._run("up", "-d", "--remove-orphans", timeout=DEFAULT_UP_TIMEOUT)
 
-    async def stop(self) -> CommandResult:
-        return await self._run("stop", timeout=DEFAULT_STOP_TIMEOUT)
+    async def down(self) -> CommandResult:
+        """コンテナとネットワークを削除する（データ用ボリュームは削除しない）。"""
+        return await self._run("down", "--remove-orphans", timeout=DEFAULT_DOWN_TIMEOUT)
 
     async def containers(self) -> list[dict]:
         result = await self._run("ps", "--all", "--format", "json", timeout=DEFAULT_QUERY_TIMEOUT)
