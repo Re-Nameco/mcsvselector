@@ -273,6 +273,10 @@ def ensure_compose(server: DetectedServer, *, settings: Settings, used_ports: se
     properties_port = read_server_properties_port(server.path)
     preferred_port = overrides.port if overrides.port is not None else properties_port
     port = allocate_port(used_ports, preferred_port, settings.port_range)
+    # コンテナ内のサーバーは server.properties の server-port で待ち受けるため、
+    # 公開先（コンテナ側）もそのポートに合わせる。新規構築でも data/ に既存の
+    # server.properties がある場合はそのポートを使う。
+    container_port = str(properties_port or 25565)
 
     if template == TEMPLATE_EXISTING:
         server_type = overrides.type or "CUSTOM"
@@ -285,9 +289,7 @@ def ensure_compose(server: DetectedServer, *, settings: Settings, used_ports: se
             "CUSTOM_SERVER": _pick_custom_server(server),
             "TZ": BOT_TIMEZONE,
             "FALLBACK_PORT": str(settings.port_range_start),
-            # コンテナ内のサーバーは server.properties の server-port で待ち受けるため、
-            # 公開先（コンテナ側）もそのポートに合わせる
-            "CONTAINER_PORT": str(properties_port or 25565),
+            "CONTAINER_PORT": container_port,
         }
     else:
         tokens = {
@@ -298,6 +300,7 @@ def ensure_compose(server: DetectedServer, *, settings: Settings, used_ports: se
             "MEMORY": overrides.memory or settings.default_memory,
             "TZ": BOT_TIMEZONE,
             "FALLBACK_PORT": str(settings.port_range_start),
+            "CONTAINER_PORT": container_port,
             "DATA_DIR": data_dir,
         }
 

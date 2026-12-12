@@ -194,6 +194,86 @@ class ServerManager:
                 return min(published)
         return self.settings.port_range_start
 
+    async def _published_ports(self, server: DetectedServer) -> set[int]:
+        """compose 定義上の公開ポート（取得できなければ空）。"""
+        if server.compose_file is None:
+            return set()
+        try:
+            return await self.client(server).published_ports()
+        except ComposeError:
+            return set()
+
+    async def _expected_host_ports(
+        self, server: DetectedServer, *, fallback: int | None
+    ) -> set[int]:
+        """このサーバーがホスト側で使う（使う予定の）ポート。
+
+        既存 compose は `.env` より compose 定義を優先する。`.env` の `MC_PORT` が
+        古い／compose 側でポートが固定されている場合に、実際と違うポートを待つのを防ぐ。
+        """
+        published = await self._published_ports(server)
+        if published:
+            return published
+        declared = resolve_declared_port(server)
+        if declared is not None:
+            return {declared}
+        return {fallback} if fallback is not None else set()
+
+    async def _running_host_ports(self, server: DetectedServer) -> set[int]:
+        """起動中のコンテナがホスト側で実際に使用しているポートを返す。
+
+        停止中のサーバーはホストポートを占有しないため、起動前の重複チェック対象外。
+        compose の `Publishers` が取れない場合だけ `.env` / `server.properties` に戻る。
+        """
+        if server.compose_file is None:
+            return set()
+        client = self.client(server)
+        try:
+            containers = await client.containers()
+        except ComposeError:
+            return set()
+        running = [container for container in containers if is_running_container(container)]
+        if not running:
+            return set()
+        ports = parse_container_published_ports(running)
+        if ports:
+            return ports
+        declared = resolve_declared_port(server)
+        return {declared} if declared is not None else set()
+
+    async def _find_port_conflict(
+        self, server: DetectedServer, ports: set[int]
+    ) -> tuple[int, str] | None:
+        """指定ポートが起動中の他サーバーの公開ポートと重複していれば (port, 名前) を返す。"""
+        if not ports:
+            return None
+        for other in self.discover():
+            if other.name == server.name or not other.valid_name:
+                continue
+            overlap = ports & await self._running_host_ports(other)
+            if overlap:
+                return min(overlap), other.name
+        return None
+
+    async def _wait_port(
+        self,
+        containers: list[dict],
+        server: DetectedServer,
+        *,
+        fallback: int,
+    ) -> int:
+        """起動直後に SLP を送るポートを決める。
+
+        `docker compose ps` に公開ポートが出ていないタイミングでも、compose 定義の
+        公開ポートを優先する。`.env` と compose が食い違っている場合に、実際には
+        使われない `.env` のポートを待ち続けないようにするため。
+        """
+        ports = parse_container_published_ports(containers)
+        if ports:
+            return min(ports)
+        expected = await self._expected_host_ports(server, fallback=fallback)
+        return min(expected) if expected else fallback
+
     # ---- 準備 / 生成 ---------------------------------------------------
     async def prepare(self, name: str) -> Preparation:
         """必要ならフォルダと compose を生成し、起動に必要な情報を返す。"""
@@ -252,6 +332,22 @@ class ServerManager:
                 already_running=True,
             )
 
+        # 2 つのサーバーが同じホストポートを公開していると、2 つめは起動できない。
+        # Docker のエラー（port is already allocated）を待つ前に、対象を特定して返す。
+        expected_ports = await self._expected_host_ports(
+            preparation.server, fallback=preparation.port
+        )
+        conflict = await self._find_port_conflict(preparation.server, expected_ports)
+        if conflict is not None:
+            conflict_port, other_name = conflict
+            declared = resolve_declared_port(preparation.server)
+            env_hint = f"現在の `.env` は MC_PORT={declared} です。" if declared is not None else ""
+            raise ComposeError(
+                f"ポート {conflict_port} は {other_name} が使用するため起動できません。"
+                f"{env_hint}`{name}` の compose の公開ポートを別にしてください"
+                f"（例: `ports: \"${{MC_PORT:-25565}}:25565\"` にして `.env` の MC_PORT を変更）。"
+            )
+
         if progress is not None:
             await progress("docker compose up を実行しています…")
         await client.up()
@@ -259,9 +355,17 @@ class ServerManager:
         # `.env` と実際の公開ポートが食い違う場合（手動で環境変数を上書きして起動した等）に備え、
         # 稼働中コンテナの実ポートを優先して待つ
         containers = await self._containers(client)
-        port = self._pick_port(containers, fallback=preparation.port)
+        port = await self._wait_port(
+            containers, preparation.server, fallback=preparation.port
+        )
         if progress is not None:
             hints = self._port_hints(containers, preparation.server)
+            declared = resolve_declared_port(preparation.server)
+            if declared is not None and declared != port:
+                hints.append(
+                    f".env の MC_PORT={declared} と実際の公開ポート {port} が一致しません"
+                    "（compose の設定で起動しています）"
+                )
             if hints:
                 await progress("⚠️ " + " / ".join(hints))
             await progress(f"サーバーの応答を待っています（ポート {port}）…")
@@ -332,10 +436,11 @@ class ServerManager:
         if compose_running and running_ports:
             # 実際に公開されているポートを最優先（`.env` と食い違っていても実態を表示する）
             port: int | None = min(running_ports)
+        elif config_ports:
+            # 停止中でも compose が実際に公開するポートを優先する（`.env` が古い場合の補完）
+            port = min(config_ports)
         elif declared is not None:
             port = declared
-        elif config_ports:
-            port = min(config_ports)
         else:
             port = None
         if port is None:

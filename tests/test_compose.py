@@ -105,6 +105,23 @@ def test_up_failure_message_ignores_pull_progress(tmp_path: Path) -> None:
     assert "Downloading" not in detail
 
 
+def test_up_port_conflict_message_suggests_changing_ports(tmp_path: Path) -> None:
+    server = make_detected(tmp_path, "Aserver", compose=True)
+    stderr = (
+        "Error response from daemon: driver failed programming external connectivity\n"
+        "Bind for 0.0.0.0:20099 failed: port is already allocated"
+    )
+    runner = FakeRunner(up_result=CommandResult(1, "", stderr))
+    client = ComposeClient(server, runner=runner)
+
+    with pytest.raises(ComposeError) as excinfo:
+        asyncio.run(client.up())
+
+    message = str(excinfo.value)
+    assert "公開ポートが既に使われています" in message
+    assert "MC_PORT" in message
+
+
 def test_summarize_compose_output_keeps_error_lines() -> None:
     stderr = "\n".join(
         [

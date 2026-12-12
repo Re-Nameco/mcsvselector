@@ -288,7 +288,14 @@ class ComposeClient:
             message = f"docker compose {subcommand} が失敗しました（exit {result.returncode}）"
             if detail:
                 # 最後の行が実際の原因（no space left on device など）になることが多い
-                message = f"{message}: {detail.splitlines()[-1]}"
+                if "port is already allocated" in detail:
+                    message = (
+                        f"{message} **公開ポートが既に使われています**"
+                        "（別のサーバーと同じポートになっていないか確認し、"
+                        "compose の ports と .env の MC_PORT を変更してください）"
+                    )
+                else:
+                    message = f"{message}: {detail.splitlines()[-1]}"
             raise ComposeError(message, stdout=result.stdout, stderr=result.stderr)
         return result
 

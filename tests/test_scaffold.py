@@ -61,6 +61,21 @@ def test_generates_fresh_compose(tmp_path: Path) -> None:
     assert read_env_port(server.path / ENV_FILENAME) == 25565
 
 
+def test_fresh_template_matches_data_properties_port(tmp_path: Path) -> None:
+    root = tmp_path / "servers"
+    path = root / "Aserver"
+    (path / "data").mkdir(parents=True)
+    (path / "data" / "server.properties").write_text("server-port=25570\n", encoding="utf-8")
+    server = discover_servers(root)[0]
+
+    result = ensure_compose(server, settings=make_settings(root), used_ports=set())
+
+    assert result.template == "compose_fresh.yml.tmpl"
+    assert result.port == 25570
+    assert read_env_port(path / ENV_FILENAME) == 25570
+    assert '"${MC_PORT:-25565}:25570"' in result.content
+
+
 def test_uses_existing_files_template(tmp_path: Path) -> None:
     root = tmp_path / "servers"
     path = root / "Aserver"

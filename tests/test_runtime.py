@@ -260,6 +260,23 @@ def test_status_prefers_actual_running_port(tmp_path: Path) -> None:
     assert probe.calls[-1] == ("127.0.0.1", 20099, 0.5)
 
 
+def test_status_stopped_prefers_compose_port_over_stale_env(tmp_path: Path) -> None:
+    root = tmp_path / "servers"
+    root.mkdir()
+    server = make_detected(root, "Aserver", compose=True)
+    (server.path / ENV_FILENAME).write_text("MC_PORT=25566\n", encoding="utf-8")
+    config = {"services": {"minecraft": {"ports": [{"published": "20099", "target": 25565}]}}}
+    runner = FakeRunner(ps_outputs=["[]"], config_output=json.dumps(config))
+    probe = FakeProbe([PingResult(online=True)])
+    manager = ServerManager(make_settings(root), runner=runner, probe=probe)
+
+    status = asyncio.run(manager.status("Aserver"))
+
+    assert status.port == 20099
+    assert status.declared_port == 25566
+    assert probe.calls[-1][1] == 20099
+
+
 def test_status_offline_mentions_container_port_mismatch(tmp_path: Path) -> None:
     root = tmp_path / "servers"
     root.mkdir()
@@ -366,6 +383,68 @@ def test_start_warns_when_container_target_differs_from_properties(tmp_path: Pat
     assert len(warnings) == 1
     assert "20099" in warnings[0]
     assert "server-port=25565" in warnings[0]
+
+
+def test_start_waits_on_compose_port_when_env_is_stale(tmp_path: Path) -> None:
+    root = tmp_path / "servers"
+    root.mkdir()
+    server = make_detected(root, "Aserver", compose=True)
+    (server.path / ENV_FILENAME).write_text("MC_PORT=25566\n", encoding="utf-8")
+    config = {"services": {"minecraft": {"ports": [{"published": "20099", "target": 25565}]}}}
+    runner = FakeRunner(ps_outputs=["[]"], config_output=json.dumps(config))
+    probe = FakeProbe([PingResult(online=True)])
+    manager = ServerManager(make_settings(root), runner=runner, probe=probe)
+
+    progress: list[str] = []
+
+    async def on_progress(message: str) -> None:
+        progress.append(message)
+
+    outcome = asyncio.run(manager.start("Aserver", progress=on_progress))
+
+    # `.env` が古くても、compose が実際に公開するポートを待つ
+    assert outcome.port == 20099
+    assert probe.calls[-1][1] == 20099
+    assert any("MC_PORT=25566" in message and "20099" in message for message in progress)
+
+
+def test_start_rejects_port_used_by_another_server(tmp_path: Path) -> None:
+    root = tmp_path / "servers"
+    root.mkdir()
+    make_detected(root, "Aserver", compose=True)
+    make_detected(root, "Bserver", compose=True)
+    config = {"services": {"minecraft": {"ports": [{"published": "20099", "target": 25565}]}}}
+    # 1 回目: Bserver 自身の ps（未起動）、2 回目: 起動中の Aserver の ps
+    runner = FakeRunner(ps_outputs=["[]", RUNNING_PS_WITH_PORTS], config_output=json.dumps(config))
+    manager = ServerManager(make_settings(root), runner=runner, probe=FakeProbe())
+
+    with pytest.raises(ComposeError) as excinfo:
+        asyncio.run(manager.start("Bserver"))
+
+    message = str(excinfo.value)
+    assert "20099" in message
+    assert "Aserver" in message
+    assert "MC_PORT" in message
+    # ポート競合は起動前に分かるので up は実行しない
+    assert "up" not in runner.subcommands()
+
+
+def test_start_allows_port_used_by_stopped_server(tmp_path: Path) -> None:
+    root = tmp_path / "servers"
+    root.mkdir()
+    make_detected(root, "Aserver", compose=True)
+    make_detected(root, "Bserver", compose=True)
+    config = {"services": {"minecraft": {"ports": [{"published": "20099", "target": 25565}]}}}
+    runner = FakeRunner(ps_outputs=["[]"], config_output=json.dumps(config))
+    probe = FakeProbe([PingResult(online=True)])
+    manager = ServerManager(make_settings(root), runner=runner, probe=probe)
+
+    outcome = asyncio.run(manager.start("Bserver"))
+
+    # 停止中のサーバーはポートを占有しないので、同じポートでも起動できる
+    assert outcome.port == 20099
+    assert "up" in runner.subcommands()
+    assert probe.calls[-1][1] == 20099
 
 
 def test_status_all_returns_each_server(tmp_path: Path) -> None:
