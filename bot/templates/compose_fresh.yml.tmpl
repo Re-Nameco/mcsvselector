@@ -16,6 +16,6 @@ services:
       MEMORY: "__MEMORY__"
       TZ: "__TZ__"
     ports:
-      - "${MC_PORT:-__FALLBACK_PORT__}:25565"
+      - "20099:20099"
     volumes:
       - ./__DATA_DIR__:/data
