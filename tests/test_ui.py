@@ -56,6 +56,16 @@ def test_cog_registers_expected_commands() -> None:
     assert mcserver.MCServerCog.group.name == "mcserver"
 
 
+def test_cog_start_command_accepts_stop_running() -> None:
+    command = mcserver.MCServerCog.start
+    parameters = {parameter.name: parameter for parameter in command.parameters}
+
+    assert list(parameters) == ["name", "stop_running"]
+    assert parameters["name"].required is True
+    assert parameters["stop_running"].required is False
+    assert parameters["stop_running"].default is False
+
+
 def test_cog_registers_settings_command() -> None:
     command = mcserver.MCServerCog.settings_command
 
@@ -247,6 +257,11 @@ def test_embed_renders_start_result() -> None:
         ),
         port=25565,
         ping=PingResult(online=True, version="1.21.4", players_online=1, players_max=20, latency_ms=12.5),
+        stopped_servers=("Bserver",),
     )
     embed = build_start_embed(outcome)
     assert "起動しました" in (embed.title or "")
+    field_names = {field.name for field in embed.fields}
+    assert "起動前に停止したサーバー" in field_names
+    values = "\n".join(field.value for field in embed.fields)
+    assert "Bserver" in values

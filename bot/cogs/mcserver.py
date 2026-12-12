@@ -167,10 +167,20 @@ class MCServerCog(commands.Cog):
         return progress
 
     # ---- フロー --------------------------------------------------------
-    async def _flow_start(self, interaction: discord.Interaction, name: str) -> None:
+    async def _flow_start(
+        self,
+        interaction: discord.Interaction,
+        name: str,
+        *,
+        stop_running: bool = False,
+    ) -> None:
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
-            outcome = await self.manager.start(name, progress=self._progress(interaction, name))
+            outcome = await self.manager.start(
+                name,
+                progress=self._progress(interaction, name),
+                stop_running=stop_running,
+            )
         except HANDLED_ERRORS as exc:
             LOG.info("起動に失敗しました: %s (%s)", name, exc)
             await interaction.edit_original_response(content=f"❌ **{name}**: {self._error_text(exc)}")
@@ -245,13 +255,21 @@ class MCServerCog(commands.Cog):
         )
 
     @group.command(name="start", description="指定したサーバーを起動します")
-    @app_commands.describe(name="起動するサーバーのフォルダ名")
+    @app_commands.describe(
+        name="起動するサーバーのフォルダ名",
+        stop_running="起動前に、現在動いている他のサーバーをすべて停止する（既定: 停止しない）",
+    )
     @app_commands.autocomplete(name=_name_autocomplete)
     @app_commands.checks.dynamic_cooldown(_cooldown_rate)
-    async def start(self, interaction: discord.Interaction, name: str) -> None:
+    async def start(
+        self,
+        interaction: discord.Interaction,
+        name: str,
+        stop_running: bool = False,
+    ) -> None:
         if not await self._ensure_allowed(interaction):
             return
-        await self._flow_start(interaction, name)
+        await self._flow_start(interaction, name, stop_running=stop_running)
 
     @group.command(name="stop", description="指定したサーバーを停止します（確認あり）")
     @app_commands.describe(name="停止するサーバーのフォルダ名")

@@ -54,6 +54,7 @@ class StartOutcome:
     port: int
     ping: PingResult
     already_running: bool = False
+    stopped_servers: tuple[str, ...] = ()
 
     @property
     def ready(self) -> bool:
@@ -114,6 +115,9 @@ class ServerManager:
         self.probe: StatusProbe = probe or McStatusProbe()
         self.port_probe = port_probe or unavailable_host_ports
         self.locks = LockRegistry()
+        # stop_running=True の起動では他サーバーのロックも取るため、ロック取得順が
+        # 交差しないよう切り替え操作を直列化する。
+        self._switch_lock = asyncio.Lock()
 
     # ---- 検知 ----------------------------------------------------------
     def discover(self) -> list[DetectedServer]:
@@ -305,17 +309,45 @@ class ServerManager:
             return False
         return await self.client(server).is_running()
 
-    async def start(self, name: str, *, progress: ProgressCallback | None = None) -> StartOutcome:
+    async def start(
+        self,
+        name: str,
+        *,
+        progress: ProgressCallback | None = None,
+        stop_running: bool = False,
+    ) -> StartOutcome:
         lock = self.locks.get(name)
         if lock.locked():
             raise ServerBusyError(f"{name} は他の操作を実行中です。しばらく待ってから再実行してください。")
-        async with lock:
-            return await self._start_locked(name, progress=progress)
+        if not stop_running:
+            async with lock:
+                return await self._start_locked(
+                    name, progress=progress, stop_running=False
+                )
+        async with self._switch_lock:
+            if lock.locked():
+                raise ServerBusyError(
+                    f"{name} は他の操作を実行中です。しばらく待ってから再実行してください。"
+                )
+            async with lock:
+                return await self._start_locked(name, progress=progress, stop_running=True)
 
-    async def _start_locked(self, name: str, *, progress: ProgressCallback | None) -> StartOutcome:
+    async def _start_locked(
+        self,
+        name: str,
+        *,
+        progress: ProgressCallback | None,
+        stop_running: bool,
+    ) -> StartOutcome:
         preparation = await self.prepare(name)
         if preparation.scaffold.created and progress is not None:
             await progress(f"compose を自動生成しました（ポート {preparation.port}）")
+
+        stopped_servers: tuple[str, ...] = ()
+        if stop_running:
+            stopped_servers = await self._stop_running_servers(
+                preparation.server, progress=progress
+            )
 
         client = self.client(preparation.server)
         containers = await self._containers(client)
@@ -330,6 +362,7 @@ class ServerManager:
                 port=port,
                 ping=ping,
                 already_running=True,
+                stopped_servers=stopped_servers,
             )
 
         # 2 つのサーバーが同じホストポートを公開していると、2 つめは起動できない。
@@ -342,10 +375,16 @@ class ServerManager:
             conflict_port, other_name = conflict
             declared = resolve_declared_port(preparation.server)
             env_hint = f"現在の `.env` は MC_PORT={declared} です。" if declared is not None else ""
+            stop_hint = (
+                ""
+                if stop_running
+                else "（そのサーバーを停止してよければ `stop_running:true` を指定してください）"
+            )
             raise ComposeError(
                 f"ポート {conflict_port} は {other_name} が使用するため起動できません。"
                 f"{env_hint}`{name}` の compose の公開ポートを別にしてください"
                 f"（例: `ports: \"${{MC_PORT:-25565}}:25565\"` にして `.env` の MC_PORT を変更）。"
+                f"{stop_hint}"
             )
 
         if progress is not None:
@@ -383,7 +422,56 @@ class ServerManager:
             port=port,
             ping=ping,
             already_running=False,
+            stopped_servers=stopped_servers,
         )
+
+    async def _stop_running_servers(
+        self, target: DetectedServer, *, progress: ProgressCallback | None
+    ) -> tuple[str, ...]:
+        """起動対象以外で稼働中のサーバーをすべて停止する。
+
+        `docker compose up` の前に呼ぶ。停止できなかった場合は、起動対象の
+        ポートが空かない可能性があるため、起動を中止して例外を返す。
+        """
+        stopped: list[str] = []
+        for other in self.discover():
+            if (
+                other.name == target.name
+                or not other.valid_name
+                or other.compose_file is None
+            ):
+                continue
+            try:
+                running = await self.is_running(other.name)
+            except ComposeError as exc:
+                raise ComposeError(
+                    f"{other.name} の状態確認に失敗したため、{target.name} の起動を中止しました: {exc}",
+                    stdout=exc.stdout,
+                    stderr=exc.stderr,
+                ) from exc
+            if not running:
+                continue
+            if progress is not None:
+                await progress(f"起動中の {other.name} を停止しています…")
+            try:
+                outcome = await self.stop(other.name)
+            except ServerBusyError as exc:
+                raise ComposeError(
+                    f"{other.name} は他の操作を実行中です。"
+                    f"{target.name} の起動を中止しました。しばらく待ってから再実行してください。"
+                ) from exc
+            except ComposeError as exc:
+                raise ComposeError(
+                    f"{other.name} の停止に失敗したため、{target.name} の起動を中止しました: {exc}",
+                    stdout=exc.stdout,
+                    stderr=exc.stderr,
+                ) from exc
+            if outcome.was_running:
+                stopped.append(other.name)
+                if progress is not None:
+                    await progress(f"起動中の {other.name} を停止しました")
+
+        return tuple(stopped)
 
     async def _containers(self, client: ComposeClient) -> list[dict]:
         """`docker compose ps` の結果（取得できなければ空）。"""

@@ -178,13 +178,17 @@ display_name: "建築サーバー"   # Discord の一覧表示名
 | --- | --- | --- |
 | `/mcserver menu` | サーバー選択メニュー（ページング・起動/停止/状態ボタン） | 25 件/ページ |
 | `/mcserver list` | 検知されたサーバー一覧 | compose の有無・生成予定を表示 |
-| `/mcserver start name:<名前>` | 起動（無ければフォルダ/compose を生成） | 完了まで SLP をポーリングして結果を表示 |
+| `/mcserver start name:<名前> [stop_running:<true/false>]` | 起動（無ければフォルダ/compose を生成） | `stop_running:true` で起動前に他の稼働中サーバーを停止。完了まで SLP をポーリング |
 | `/mcserver stop name:<名前>` | 停止 | 確認ボタンあり |
 | `/mcserver status [name:<名前>]` | 状態表示。省略時は全サーバー | コンテナ状態＋SLP（バージョン/MOTD/人数/応答） |
 | `/mcserver init name:<名前>` | compose を生成して内容を確認（起動しない） | 既存 compose は表示のみ |
 | `/settings [name:<名前>] [auto_stop:<有効/無効>] [minutes:<分>]` | サーバー設定を表示・変更 | `name` 省略時は全サーバー。変更オプションを省略すると表示のみ |
 
 `name` はフォルダ名のオートコンプリートに対応しています。
+
+`/mcserver start` の `stop_running` は既定で `false` です。`true` を指定すると、起動対象以外で
+Bot が管理している稼働中サーバーをすべて停止してから起動します。停止に失敗した場合は、
+対象サーバーの起動を中止してエラーを表示します（停止したサーバー名は結果にも表示されます）。
 
 ### プレイヤー不在時の自動停止（`/settings`）
 
@@ -231,6 +235,7 @@ display_name: "建築サーバー"   # Discord の一覧表示名
 
 - `start` / `stop` / `init` は `RATE_LIMIT_SECONDS`（既定 10 秒）のクールダウン（ユーザー単位）
 - サーバーごとに `asyncio.Lock` を持ち、同一サーバーへの同時操作は「実行中」として拒否
+- `stop_running:true` の `start` は他のサーバーも停止するため、切り替え操作同士が交差しないよう直列化
 - 既に起動中のサーバーへ `start` しても `compose up` は実行せず、現状を返します
 
 ## 環境変数リファレンス
@@ -468,6 +473,7 @@ sudo -u mcbot rm -f docker-compose.yml .env
 
 Bot は起動前に**起動中の他サーバー**と同じ公開ポートになっていないか確認し、重複していれば `up` を
 実行せずエラーを返します（停止中のサーバーはホストポートを占有しないため対象外）。
+そのサーバーを停止して起動してよければ `/mcserver start` に `stop_running:true` を指定してください。
 `.env` と compose の公開ポートが食い違う場合は、実際の compose 側のポートで待機し、
 進捗メッセージに警告を表示します。
 

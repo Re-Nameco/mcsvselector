@@ -180,6 +180,12 @@ def build_start_embed(outcome: StartOutcome) -> discord.Embed:
         inline=True,
     )
     embed.add_field(name="SLP", value="オンライン" if ping.online else "まだ応答なし", inline=True)
+    if outcome.stopped_servers:
+        embed.add_field(
+            name="起動前に停止したサーバー",
+            value=_truncate("、".join(outcome.stopped_servers), FIELD_VALUE_LIMIT),
+            inline=False,
+        )
     for name, value, inline in _ping_fields(ping):
         embed.add_field(name=name, value=value, inline=inline)
     if not ping.online:

@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from bot.config import Settings
-from bot.core.compose import ComposeError
+from bot.core.compose import CommandResult, ComposeError
 from bot.core.runtime import (
     ServerBusyError,
     ServerManager,
@@ -109,6 +109,99 @@ def test_start_already_running_does_not_call_up(tmp_path: Path) -> None:
     outcome = asyncio.run(manager.start("Aserver"))
 
     assert outcome.already_running is True
+    assert "up" not in runner.subcommands()
+
+
+def test_start_stop_running_stops_other_running_server(tmp_path: Path) -> None:
+    root = tmp_path / "servers"
+    root.mkdir()
+    make_detected(root, "Aserver", compose=True)
+    make_detected(root, "Bserver", compose=True)
+    config = {"services": {"minecraft": {"ports": [{"published": "25566", "target": 25565}]}}}
+    # stop(A): 稼働確認 → stop() 内の再確認 → 停止後の競合確認
+    runner = FakeRunner(
+        ps_outputs=[RUNNING_PS, RUNNING_PS, "[]"],
+        config_output=json.dumps(config),
+    )
+    probe = FakeProbe([PingResult(online=True)])
+    manager = ServerManager(make_settings(root), runner=runner, probe=probe)
+    progress: list[str] = []
+
+    async def on_progress(message: str) -> None:
+        progress.append(message)
+
+    outcome = asyncio.run(
+        manager.start("Bserver", stop_running=True, progress=on_progress)
+    )
+
+    assert outcome.stopped_servers == ("Aserver",)
+    assert outcome.already_running is False
+    assert outcome.port == 25566
+    assert "stop" in runner.subcommands()
+    assert "up" in runner.subcommands()
+    assert any("Aserver" in message and "停止" in message for message in progress)
+
+
+def test_start_without_stop_running_keeps_other_running_server(tmp_path: Path) -> None:
+    root = tmp_path / "servers"
+    root.mkdir()
+    make_detected(root, "Aserver", compose=True)
+    make_detected(root, "Bserver", compose=True)
+    config = {"services": {"minecraft": {"ports": [{"published": "25566", "target": 25565}]}}}
+    # B 自身の ps → 競合確認で Aserver の ps → up 後の ps
+    runner = FakeRunner(
+        ps_outputs=["[]", RUNNING_PS_WITH_PORTS, "[]"],
+        config_output=json.dumps(config),
+    )
+    probe = FakeProbe([PingResult(online=True)])
+    manager = ServerManager(make_settings(root), runner=runner, probe=probe)
+
+    outcome = asyncio.run(manager.start("Bserver"))
+
+    assert outcome.stopped_servers == ()
+    assert outcome.port == 25566
+    assert "stop" not in runner.subcommands()
+    assert "up" in runner.subcommands()
+    assert probe.calls[-1][1] == 25566
+
+
+def test_start_stop_running_stops_others_when_target_already_running(tmp_path: Path) -> None:
+    root = tmp_path / "servers"
+    root.mkdir()
+    make_detected(root, "Aserver", compose=True)
+    make_detected(root, "Bserver", compose=True)
+    runner = FakeRunner(
+        ps_outputs=[RUNNING_PS, RUNNING_PS, RUNNING_PS_WITH_PORTS]
+    )
+    probe = FakeProbe([PingResult(online=True)])
+    manager = ServerManager(make_settings(root), runner=runner, probe=probe)
+
+    outcome = asyncio.run(manager.start("Bserver", stop_running=True))
+
+    assert outcome.already_running is True
+    assert outcome.stopped_servers == ("Aserver",)
+    assert outcome.port == 20099
+    assert "stop" in runner.subcommands()
+    assert "up" not in runner.subcommands()
+
+
+def test_start_stop_running_aborts_when_stop_fails(tmp_path: Path) -> None:
+    root = tmp_path / "servers"
+    root.mkdir()
+    make_detected(root, "Aserver", compose=True)
+    make_detected(root, "Bserver", compose=True)
+    runner = FakeRunner(
+        ps_outputs=[RUNNING_PS],
+        stop_result=CommandResult(1, "", "stop failed"),
+    )
+    manager = ServerManager(make_settings(root), runner=runner, probe=FakeProbe())
+
+    with pytest.raises(ComposeError) as excinfo:
+        asyncio.run(manager.start("Bserver", stop_running=True))
+
+    message = str(excinfo.value)
+    assert "Aserver" in message
+    assert "起動を中止" in message
     assert "up" not in runner.subcommands()
 
 
